@@ -231,6 +231,7 @@ def build(out_dir):
                             '--freq', str(BOARD['clock_mhz']), '--report', report, '--seed', '1', '--router', 'router2'], BUILD_TIMEOUT)
     with open(os.path.join(out_dir, 'nextpnr.log'), 'w', encoding='utf-8') as f:
         f.write(out)
+    res['critical_path'] = critical_path(out)
     rep = {}
     try:
         with open(report, encoding='utf-8') as f:
@@ -261,6 +262,26 @@ def build(out_dir):
         return res
     res.update(ok=True, bitstream=BOARD['bitstream'], bitstream_bytes=os.path.getsize(bit), seconds=round(time.time() - t0, 1))
     return res
+
+
+def critical_path(log):
+    """The slowest path nextpnr found, in a few lines: where it starts, the nets it goes through, how long."""
+    lines = log.splitlines()
+    at = next((i for i, line in enumerate(lines) if 'Critical path report for clock' in line), None)
+    if at is None:
+        return []
+    keep = []
+    for line in lines[at + 1:at + 120]:
+        text = re.sub(r'^Info:\s*', '', line).strip()
+        if not text or text.startswith('Critical path report') or text.startswith('Max frequency'):
+            if keep:
+                break
+            continue
+        if text.startswith('Source') or ' Net ' in ' ' + text or text.endswith('routing') or 'Sink' in text:
+            keep.append(re.sub(r'\s+', ' ', text)[:160])
+    if len(keep) > 16:
+        keep = keep[:8] + ['…'] + keep[-7:]
+    return keep
 
 
 def arty_fit(deadline):
@@ -433,8 +454,14 @@ def board_text(res):
             if b.get('fmax_mhz'):
                 speed = ' · runs at up to %s MHz (%s)' % (b['fmax_mhz'], 'fast enough for the %d MHz clock' % mhz if b.get('fast_enough') else 'TOO SLOW for the %d MHz clock' % mhz)
             out.append('ULX3S place and route: %s fits%s' % ('✓' if b.get('ok') else '✗', speed))
+            if b.get('critical_path') and not b.get('fast_enough', True):
+                out.append('  the slowest path (where to add a register):')
+                out += ['    ' + line for line in b['critical_path']]
         else:
             out.append('ULX3S place and route: ✗ %s (at %s)' % (b.get('why', 'failed'), b.get('step', '?')))
+            if b.get('critical_path'):
+                out.append('  the slowest path (where to add a register):')
+                out += ['    ' + line for line in b['critical_path']]
         if b.get('utilization'):
             out.append('  ' + ' · '.join('%s %s/%s' % (u['label'], _n(u['used']), _n(u['available'])) for u in b['utilization']))
         if b.get('ok'):
