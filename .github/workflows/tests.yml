@@ -1,0 +1,99 @@
+# On every push and pull request:
+#   test    the board's parts, the old v1 board, the pretend board and the virtual board
+#           (./run_tests.sh, the same as in a Codespace)
+#   board   Hyperion built for a real Tang Nano 20K (does it fit, how fast can it run), the gate-level
+#           virtual board, and the bitstream to load onto the board (in the run's Artifacts)
+#
+# The chip comes from github.com/dpatel7-dev/hyperion, checked out into core/: the branch with the
+# same name as this one if there is one (so a change to both repos is tested together), or main.
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      core_ref:
+        description: Which hyperion branch or commit to build with (empty = the same-named branch, or main)
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Which hyperion to use
+        id: core
+        env:
+          WANT: ${{ inputs.core_ref }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          REF="${WANT:-main}"
+          if [ -z "$WANT" ] && git ls-remote --exit-code --heads https://github.com/dpatel7-dev/hyperion "$BRANCH" > /dev/null 2>&1; then REF="$BRANCH"; fi
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+          echo "the chip: dpatel7-dev/hyperion at $REF"
+      - uses: actions/checkout@v4
+        with:
+          repository: dpatel7-dev/hyperion
+          ref: ${{ steps.core.outputs.ref }}
+          path: core
+      - name: Install iverilog and yosys
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq iverilog yosys
+      - name: Run every test
+        env:
+          HWTEST_ARGS: --out ${{ runner.temp }}/virtual.json
+        run: |
+          set -o pipefail
+          ./run_tests.sh | tee "$RUNNER_TEMP/tests.txt"
+      - name: What the virtual board did
+        if: always()
+        run: |
+          [ -f "$RUNNER_TEMP/virtual.json" ] || exit 0
+          python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["text"])' "$RUNNER_TEMP/virtual.json" | tee "$RUNNER_TEMP/virtual.txt"
+          { echo '```'; cat "$RUNNER_TEMP/virtual.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  board:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Which hyperion to use
+        id: core
+        env:
+          WANT: ${{ inputs.core_ref }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          REF="${WANT:-main}"
+          if [ -z "$WANT" ] && git ls-remote --exit-code --heads https://github.com/dpatel7-dev/hyperion "$BRANCH" > /dev/null 2>&1; then REF="$BRANCH"; fi
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: dpatel7-dev/hyperion
+          ref: ${{ steps.core.outputs.ref }}
+          path: core
+      - name: Install the FPGA tools (OSS CAD Suite)
+        uses: YosysHQ/setup-oss-cad-suite@v4
+        with:
+          github-token: ${{ github.token }}
+      - name: Build Hyperion for the Tang Nano 20K, and check each part's fit
+        run: |
+          set -o pipefail
+          python3 tools/board.py --no-virtual --out "$RUNNER_TEMP/board.json" --dir "$RUNNER_TEMP/build" | tee "$RUNNER_TEMP/board.txt"
+          { echo '```'; cat "$RUNNER_TEMP/board.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: The virtual board, on the gate-level netlist
+        run: |
+          set -o pipefail
+          python3 tools/hwtest.py gates | tee "$RUNNER_TEMP/gates.txt"
+      - name: Keep the bitstream
+        uses: actions/upload-artifact@v4
+        with:
+          name: hyperion-tangnano20k-bitstream
+          path: ${{ runner.temp }}/build/hyperion_tangnano20k.fs
+          retention-days: 30
+          if-no-files-found: ignore

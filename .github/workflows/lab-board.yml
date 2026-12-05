@@ -1,0 +1,94 @@
+# The Lab's board check. The Lab workflow in the hyperion repo calls this when you tick the board
+# check (github.com/dpatel7-dev/hyperion/blob/main/.github/workflows/lab.yml), so everything about
+# boards stays in this repo.
+#
+# It gets the job from the website (your changes, to either repo), puts them in place, then at the
+# same time: builds Hyperion for a Tang Nano 20K, checks each part's fit, and runs the virtual board.
+# It runs code someone pasted, so it gets no secrets: it hands its results (board.json) back to the
+# hyperion Lab workflow, whose "send" job signs them and sends them to the website.
+# While it works, it sends what it's doing to the Lab's terminal (with the job's log key).
+name: Lab board check
+
+on:
+  workflow_call:
+    inputs:
+      job:
+        type: string
+        required: true
+      site:
+        type: string
+        required: true
+      core_ref:
+        type: string
+        required: false
+        default: ''
+  # for trying it out from this repo's Actions tab: the website has to have the job
+  workflow_dispatch:
+    inputs:
+      job:
+        description: The Lab job's id
+        required: true
+      site:
+        description: The website that has the job, like https://djp7.pythonanywhere.com
+        required: true
+      core_ref:
+        description: Which hyperion branch to use
+        required: false
+        default: main
+
+permissions:
+  contents: read
+
+jobs:
+  board:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Check what the website sent
+        env:
+          JOB: ${{ inputs.job }}
+          SITE: ${{ inputs.site }}
+        run: |
+          [[ "$JOB" =~ ^[A-Za-z0-9_-]{20,64}$ ]] || { echo "That isn't a Lab job id."; exit 1; }
+          [[ "$SITE" =~ ^https://[a-z0-9-]+\.pythonanywhere\.com$ ]] || { echo "The site must look like https://NAME.pythonanywhere.com"; exit 1; }
+      # this repo: main when the hyperion Lab calls it, or the branch you started it from here
+      - uses: actions/checkout@v4
+        with:
+          repository: dpatel7-dev/hyperion-hardware
+          ref: ${{ github.repository == 'dpatel7-dev/hyperion-hardware' && github.ref || 'main' }}
+      # the chip: the hyperion commit the Lab is testing (or core_ref, when started from here)
+      - uses: actions/checkout@v4
+        with:
+          repository: dpatel7-dev/hyperion
+          ref: ${{ inputs.core_ref != '' && inputs.core_ref || github.sha }}
+          path: core
+      - name: Get the job from the website
+        env:
+          JOB: ${{ inputs.job }}
+          SITE: ${{ inputs.site }}
+        run: |
+          curl -fsS --retry 3 --max-time 30 "$SITE/hyperion/lab/api/job/$JOB/input?part=board" -o "$RUNNER_TEMP/job.json"
+          python3 core/tools/lab.py --say "$RUNNER_TEMP/job.json" "[board] Another GitHub computer picked it up. Installing the FPGA tools…" --log-url "$SITE/hyperion/lab/api/job/$JOB/log"
+      - name: Install the FPGA tools (OSS CAD Suite)
+        uses: YosysHQ/setup-oss-cad-suite@v4
+        with:
+          github-token: ${{ github.token }}
+      - name: Build it for a Tang Nano 20K, and run the virtual board
+        env:
+          JOB: ${{ inputs.job }}
+          SITE: ${{ inputs.site }}
+        run: python3 tools/board.py --job "$RUNNER_TEMP/job.json" --out "$RUNNER_TEMP/board/board.json" --dir "$RUNNER_TEMP/build" --log-url "$SITE/hyperion/lab/api/job/$JOB/log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lab-board
+          path: ${{ runner.temp }}/board/board.json
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Keep the bitstream
+        uses: actions/upload-artifact@v4
+        with:
+          name: hyperion-tangnano20k-bitstream
+          path: ${{ runner.temp }}/build/hyperion_tangnano20k.fs
+          retention-days: 30
+          if-no-files-found: ignore
