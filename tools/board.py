@@ -277,7 +277,7 @@ def critical_path(log):
             if keep:
                 break
             continue
-        if text.startswith('Source') or ' Net ' in ' ' + text or text.endswith('routing') or 'Sink' in text:
+        if 'Source' in text or ' Net ' in ' ' + text or text.endswith('routing') or 'Sink' in text:
             keep.append(re.sub(r'\s+', ' ', text)[:160])
     if len(keep) > 16:
         keep = keep[:8] + ['…'] + keep[-7:]
