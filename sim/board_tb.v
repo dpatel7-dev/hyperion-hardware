@@ -2,10 +2,10 @@
 // ═════════════════════════════════════════════════════
 // THE VIRTUAL BOARD
 //
-// Hyperion's board (a ULX3S's, or an Arty's) in simulation, with the real world
+// Hyperion's board (the Arty A7-100T's) in simulation, with the real world
 // around it, the way tools/hwtest.py sets it up:
 //
-//   • the 50 MHz clock, a little off if you like
+//   • the 100 MHz clock, a little off if you like
 //     (real crystals are, by up to 50 ppm)
 //   • the computer's serial port, with its own clock,
 //     which can run a few percent fast or slow
@@ -35,9 +35,9 @@
 // ═════════════════════════════════════════════════════
 module board_tb;
     parameter N          = 16;           // the tile
-    parameter DSP_ROWS   = 9;
-    parameter CLK_HZ     = 50_000_000;
-    parameter BAUD       = 1_000_000;
+    parameter DSP_ROWS   = 14;
+    parameter CLK_HZ     = 100_000_000;
+    parameter BAUD       = 2_000_000;
     parameter KMAX       = 256;
     parameter TIMEOUT_MS = 2;            // short, so a stuck command can be seen in a short simulation
     parameter DEBOUNCE   = CLK_HZ / 10_000;  // 100 µs (the real board waits 10 ms)

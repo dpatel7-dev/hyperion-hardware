@@ -38,7 +38,7 @@ from hyperion_board import (E_CHECK, E_COMMAND, E_LENGTH, E_SHAPE, E_TIMEOUT, EC
                             MATMUL, OK, PING, READ, Checks, Step, answer_is, frame, matmul_steps, parse, ping_test,
                             post, rand_matrix, ref_matmul, s8, stats_step)
 
-SIM_TIMEOUT = 900          # seconds for one scenario's simulation
+SIM_TIMEOUT = 1500         # seconds for one scenario's simulation
 WORKERS = max(1, min(4, os.cpu_count() or 2))
 LOG = print                # the Lab swaps this for its live terminal
 
@@ -141,8 +141,8 @@ class Result:
 SCENARIOS = []
 
 
-def scenario(name, title, baud=1_000_000, kmax=256, host_ppm=0, clk_ppm=0, quick=True, gates=False, n=16, dsp_rows=9):
-    """n is the tile (16×16, like the ULX3S and the Arty), dsp_rows how many of its rows use multiplier blocks."""
+def scenario(name, title, baud=2_000_000, kmax=256, host_ppm=0, clk_ppm=0, quick=True, gates=False, n=16, dsp_rows=14):
+    """The Arty A7-100T's board: a 16×16 tile (n), 14 rows on multiplier blocks (dsp_rows), 100 MHz, 2 Mbaud."""
     def wrap(fn):
         SCENARIOS.append({'name': name, 'title': title, 'baud': baud, 'kmax': kmax, 'host_ppm': host_ppm,
                           'clk_ppm': clk_ppm, 'quick': quick, 'gates': gates, 'n': n, 'dsp_rows': dsp_rows, 'build': fn})
@@ -153,7 +153,7 @@ def scenario(name, title, baud=1_000_000, kmax=256, host_ppm=0, clk_ppm=0, quick
 @scenario('power-on', 'power comes on, and the computer says hello')
 def s_power(sc, check, rng, k):
     sc.gap(150)
-    sc.step(Step(PING, then=answer_is(check, 'PING just after power-on: it says HYP2, %d×%d, K up to %d, 50 MHz' % (
+    sc.step(Step(PING, then=answer_is(check, 'PING just after power-on: it says HYP2, %d×%d, K up to %d, 100 MHz' % (
         k['n'], k['n'], k['kmax']), test=ping_test(k['kmax'], tile=k['n'])), out_bytes=14))
     sc.step(stats_step(check, matmuls=0, errors=0))
 
@@ -208,7 +208,7 @@ def s_noise(sc, check, rng, k):
     A, B = rand_matrix(k['n'], 3, rng), rand_matrix(3, k['n'], rng)
     sc.send(matmul_steps(check, A, B, False, None, k['kmax'], 'C = A × B, with a spike after every 5th byte', k['n']),
             noise_every=5, noise_ns=60)
-    for ns in (40, 200, 400):                              # all shorter than half a bit (500 ns)
+    for ns in (40, 100, 200):                              # all shorter than half a bit (250 ns)
         sc.noise(ns)
         sc.gap(20)
     sc.step(stats_step(check, matmuls=1, errors=0, link_errors=0))

@@ -1,8 +1,8 @@
-// The big boards' Hyperion (rtl/hyperion_board.v) for the virtual board: no PLL (the simulation makes the
-// 50 MHz clock itself), and the slow real-world times (10 ms debounce, 0.1 s lights) made short, so a
+// The Arty A7-100T's Hyperion (rtl/hyperion_board.v) for the virtual board: the simulation makes the
+// 100 MHz clock, and the slow real-world times (10 ms debounce, 0.1 s lights) made short, so a
 // simulation can get through them.
 module hyperion_board_sim #(
-    parameter N = 16, DSP_ROWS = 9, CLK_HZ = 50_000_000, BAUD = 1_000_000, KMAX = 256,
+    parameter N = 16, DSP_ROWS = 14, CLK_HZ = 100_000_000, BAUD = 2_000_000, KMAX = 256,
     parameter TIMEOUT_MS = 2, DEBOUNCE = CLK_HZ / 10_000, STRETCH = CLK_HZ / 1_000
 ) (
     input clk, input btn_reset, input btn_user, input uart_rx, output uart_tx, output [5:0] led

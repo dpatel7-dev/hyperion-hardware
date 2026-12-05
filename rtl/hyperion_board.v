@@ -29,8 +29,8 @@
 module hyperion_board #(
     parameter N          = 16,           // the tile: N×N multiply-adds every clock (16×16 on the big boards)
     parameter DSP_ROWS   = N,            // tile rows that use the chip's multiplier blocks (the rest use logic)
-    parameter CLK_HZ     = 50_000_000,
-    parameter BAUD       = 1_000_000,    // a million bits a second over the USB cable
+    parameter CLK_HZ     = 100_000_000,
+    parameter BAUD       = 2_000_000,    // two million bits a second over the USB cable
     parameter KMAX       = 256,          // the longest K a matrix can have
     parameter FIFO       = 2048,         // bytes that can wait for the TPU
     parameter TIMEOUT_MS = 200,          // a command that stops halfway is given up after this long
@@ -108,7 +108,7 @@ module hyperion_board #(
     // ── the lights ──
     reg [25:0] beat = 0;
     always @(posedge clk) beat <= beat + 1'b1;
-    wire alive = (beat[25:23] == 3'd0);          // on for 1/8 of the time, every 2^26 clocks (1.3 s at 50 MHz)
+    wire alive = (beat[25:23] == 3'd0);          // on for 1/8 of the time, every 2^26 clocks (0.67 s at 100 MHz)
 
     reg        was_computing = 0;
     reg [5:0]  matmuls = 0;

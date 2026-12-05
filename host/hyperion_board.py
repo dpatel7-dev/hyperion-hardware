@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Talk to Hyperion on a real board: a ULX3S 85F or an Arty A7-100T plugged into your Raspberry Pi (or a Mac).
+Talk to Hyperion on a real board: an Arty A7-100T (or a ULX3S 85F) plugged into a Jetson, a Raspberry Pi or a Mac.
 
     python3 host/hyperion_board.py ping                # is it there? what is it?
     python3 host/hyperion_board.py test                # the self-test: every command, checked against Python
@@ -11,7 +11,8 @@ Talk to Hyperion on a real board: a ULX3S 85F or an Arty A7-100T plugged into yo
     python3 host/hyperion_board.py leds 101010         # take the LEDs over (leds off gives them back)
 
         --port /dev/ttyUSB1   which serial port (without it, it tries each one until Hyperion answers)
-        --baud 1000000        the board's speed (the bitstreams are built for 1,000,000: a million bits a second)
+        --baud 2000000        the board's speed (the Arty's bitstream: 2,000,000 bits a second; the ULX3S's: 1,000,000).
+                              Without it, it tries 2,000,000 and then 1,000,000.
 
 The size of the tile (16×16 on the big boards) comes from the board itself: its PING says it.
 
@@ -39,8 +40,8 @@ OK, E_CHECK, E_COMMAND, E_LENGTH, E_SHAPE, E_TIMEOUT = 0x00, 0xE1, 0xE2, 0xE3, 0
 STATUS = {OK: 'OK', E_CHECK: 'wrong check byte', E_COMMAND: 'unknown command', E_LENGTH: 'wrong length',
           E_SHAPE: "A and B don't fit together", E_TIMEOUT: 'the command stopped halfway'}
 TILE = 16                  # the big boards' tile; a board's PING says its own
-BAUD = 1_000_000           # the speed every bitstream is built for
-MHZ = 50                   # the ULX3S runs Hyperion at 50 MHz (its 25 MHz crystal, doubled)
+BAUD = 2_000_000           # the Arty's bitstream (a ULX3S's is 1,000,000: open() tries both)
+MHZ = 100                  # the Arty runs Hyperion at 100 MHz
 
 
 class BoardError(Exception):
@@ -403,32 +404,32 @@ class Hyperion:
         self.wire_seconds = 0.0
 
     @classmethod
-    def open(cls, port=None, baud=BAUD, fake=False):
+    def open(cls, port=None, baud=None, fake=False):
         if fake:
             h = cls(FakeLink())
             h.ping()
             return h
         tried = []
         for p in ([port] if port else find_ports()):
-            try:
-                link = SerialLink(p, baud)
-            except (OSError, BoardError) as e:
-                tried.append('%s (%s)' % (p, e))
-                continue
-            h = cls(link, timeout=1.0)
-            try:
-                link.flush()
-                h.ping()
-                h.timeout = 2.0 + 300000.0 / baud
-                return h
-            except BoardError as e:
-                tried.append('%s (%s)' % (p, e))
-                link.close()
+            for b in ([baud] if baud else [BAUD, 1_000_000]):
+                try:
+                    link = SerialLink(p, b)
+                except (OSError, BoardError) as e:
+                    tried.append('%s at %d (%s)' % (p, b, e))
+                    break
+                h = cls(link, timeout=1.0)
+                try:
+                    link.flush()
+                    h.ping()
+                    h.timeout = 2.0 + 300000.0 / b
+                    return h
+                except BoardError as e:
+                    tried.append('%s at %d (%s)' % (p, b, e))
+                    link.close()
         if not tried:
             raise BoardError('no serial ports found. Is the board plugged in, with a USB cable that carries data?')
         raise BoardError('Hyperion didn\'t answer on: ' + ', '.join(tried) +
-                         '. Is the bitstream loaded? (openFPGALoader -b ulx3s hyperion_ulx3s.bit) '
-                         'Is --baud the same as the bitstream\'s (1000000)?')
+                         '. Is the bitstream loaded? (openFPGALoader -b arty_a7_100t hyperion_arty_a7.bit)')
 
     def run(self, steps):
         """Each step in turn: send it, wait for its answer, hand the answer over."""
@@ -608,7 +609,7 @@ def main(argv):
     ap.add_argument('what', nargs='?', default='ping', choices=['ping', 'test', 'matmul', 'net', 'bench', 'stats', 'leds'])
     ap.add_argument('args', nargs='*')
     ap.add_argument('--port', help='the serial port, like /dev/ttyUSB1 (it looks by itself if you leave it out)')
-    ap.add_argument('--baud', type=int, default=BAUD)
+    ap.add_argument('--baud', type=int, default=None)
     ap.add_argument('--seed', type=int, default=None)
     ap.add_argument('--fake', action='store_true', help='no board yet? a pretend one, worked out in Python')
     a = ap.parse_args(argv)

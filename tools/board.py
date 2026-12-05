@@ -2,10 +2,11 @@
 """
 Hyperion board check: does it fit on a real FPGA board, how fast can it run, and does it still work?
 
-The board: a ULX3S 85F (Lattice ECP5 LFE5U-85F, 25 MHz crystal, a PLL makes 50 MHz for Hyperion).
-The tools: yosys (synth_ecp5), nextpnr-ecp5, ecppack and iverilog, all from the OSS CAD Suite.
-It also checks Hyperion fits on the second board, an Arty A7-100T (yosys synth_xilinx: an estimate,
-since its bitstream needs AMD's Vivado).
+The main board: an Arty A7-100T (AMD Artix-7 XC7A100T, 100 MHz). Its bitstream needs AMD's Vivado, so
+here it's synthesized for its chip (yosys synth_xilinx): how much of the chip Hyperion needs.
+The open-tools check: Hyperion placed and routed for a ULX3S 85F (Lattice ECP5, 25 MHz) with yosys,
+nextpnr-ecp5 and ecppack, all from the OSS CAD Suite: proof it fits a real chip and how fast it can run.
+GitHub's Tests run does that on every push; the Lab's board check skips it (it takes half an hour).
 GitHub installs them (.github/workflows/tests.yml and lab-board.yml); a Codespace usually doesn't have them.
 The chip itself (the Hyperion TPU) comes from the hyperion repo: tools/hw.py says where it looks.
 
@@ -49,7 +50,7 @@ HW_PATH = re.compile(r'(rtl|sim|boards/[a-z0-9_]{1,40})/[A-Za-z0-9_][A-Za-z0-9_.
 BOARD = {
     'name': 'ULX3S 85F',
     'chip': 'LFE5U-85F-6BG381C',
-    'clock_mhz': 50,               # the PLL's 50 MHz (the crystal is 25)
+    'clock_mhz': 25,               # the crystal's 25 MHz
     'tile': 16,                    # 16×16: 256 multiply-adds every clock
     'top': 'hyperion_ulx3s',
     'source': 'boards/ulx3s/hyperion_ulx3s.v',
@@ -76,7 +77,7 @@ PART_PARAMS = {'hyperion_tile': {'N': 16, 'DSP_ROWS': 9}, 'hyperion_tpu': {'N': 
                'hb_uart_rx': {'CLKS_PER_BIT': 50}}
 CAPACITY = {'logic': 83640, 'ff': 83640, 'bsram': 208, 'dsp': 156}
 LABELS = {'logic': 'logic (LUT4)', 'ff': 'flip-flops', 'bsram': 'block RAM (18 Kb)', 'dsp': 'multipliers (18×18)'}
-BUILD_TIMEOUT = 1500
+BUILD_TIMEOUT = 2700
 FIT_TIMEOUT = 600
 FIT_BUDGET = 1400      # seconds: after this, parts that haven't started are skipped
 WORKERS = max(1, min(4, os.cpu_count() or 2))
@@ -227,7 +228,7 @@ def build(out_dir):
         pass
     code, out, _ = lab.run(['nextpnr-ecp5', '--85k', '--package', 'CABGA381', '--speed', '6', '--json', netlist,
                             '--lpf', os.path.join(HW, BOARD['pins']), '--textcfg', routed,
-                            '--freq', str(BOARD['clock_mhz']), '--report', report, '--seed', '1'], BUILD_TIMEOUT)
+                            '--freq', str(BOARD['clock_mhz']), '--report', report, '--seed', '1', '--router', 'router2'], BUILD_TIMEOUT)
     with open(os.path.join(out_dir, 'nextpnr.log'), 'w', encoding='utf-8') as f:
         f.write(out)
     rep = {}
@@ -350,7 +351,7 @@ def build_line(b):
     return '✗ board build: %s (at %s)' % (b.get('why', 'failed'), b.get('step', '?'))
 
 
-def check(which='all', changed=None, out_dir=None, build_only=False, names=None, virtual=True, hw_changed=None):
+def check(which='all', changed=None, out_dir=None, build_only=False, names=None, virtual=True, hw_changed=None, pnr=True):
     started = time.time()
     out_dir = out_dir or tempfile.mkdtemp(prefix='hyperion_board_')
     res = {'board': BOARD['name'], 'chip': BOARD['chip'], 'clock_mhz': BOARD['clock_mhz'], 'capacity': CAPACITY,
@@ -375,23 +376,23 @@ def check(which='all', changed=None, out_dir=None, build_only=False, names=None,
     with concurrent.futures.ThreadPoolExecutor(max_workers=WORKERS) as pool:
         # the virtual board runs at the same time, with its own threads
         vboard = pool.submit(hwtest.run, None, True, False, None, lab.LOG) if virtual and not build_only else None
-        built = pool.submit(build, out_dir)
+        built = pool.submit(build, out_dir) if pnr else None
         fits = [pool.submit(fit, name, top, files, deadline) for name, top, files in parts]
-        arty = pool.submit(arty_fit, deadline) if not build_only else None
-        for f in concurrent.futures.as_completed([built] + fits + ([arty] if arty else [])):
+        arty = pool.submit(arty_fit, deadline)
+        for f in concurrent.futures.as_completed(([built] if built else []) + fits + [arty]):
             r = f.result()
             lab.LOG(build_line(r) if f is built else part_line(r))
-        res['build'] = built.result()
+        res['build'] = built.result() if built else {'skipped': True}
         res['parts'] = [f.result() for f in fits]
-        if arty:
-            res['arty'] = arty.result()
+        res['arty'] = arty.result()
         if vboard:
             try:
                 res['virtual'] = vboard.result()
             except Exception as e:  # noqa: BLE001 (the virtual board never stops the board check)
                 res['virtual'] = {'ok': False, 'scenarios': [], 'text': 'the virtual board crashed: %s' % e}
-    b = res['build']
-    res['ok'] = bool(b.get('ok')) and (not res.get('virtual') or res['virtual'].get('ok', False))
+    b, a = res['build'], res.get('arty') or {}
+    built_ok = b.get('ok') if not b.get('skipped') else a.get('ok') and a.get('verdict') != 'too big'
+    res['ok'] = bool(built_ok) and (not res.get('virtual') or res['virtual'].get('ok', False))
     lab.LOG('board check done (%d s)' % round(time.time() - started))
     res['seconds'] = round(time.time() - started, 1)
     res['text'] = board_text(res)
@@ -407,22 +408,33 @@ def _n(x):
 def board_text(res):
     """The board check as plain text, for the Lab report."""
     mhz = res.get('clock_mhz', BOARD['clock_mhz'])
-    out = ['──── board check: %s (%s, %d MHz) ────' % (res.get('board', BOARD['name']), res.get('chip', BOARD['chip']), mhz)]
+    out = ['──── board check: %s (main board) · %s (open-tools place and route) ────' % (ARTY['name'], res.get('board', BOARD['name']))]
     if res.get('hw_commit'):
         out.append('hyperion-hardware %s · hyperion %s' % (res['hw_commit'], res.get('core_commit', '?')))
     if res.get('changed'):
         out.append('changed: ' + ', '.join(('hardware/' if c.get('repo') == 'hardware' else '') + c['path'] for c in res['changed']))
     if res.get('error'):
         out.append('ERROR: ' + res['error'])
+    a = res.get('arty')
+    if a:
+        if a.get('ok'):
+            short = {'logic': 'logic (LUT6)', 'ff': 'flip-flops', 'bsram': 'block RAM (36 Kb)', 'dsp': 'DSP48 multipliers'}
+            mark = {'fits': '✓', 'tight': '~', 'too big': '✗'}[a['verdict']]
+            out.append('%s %s — %s (%s)' % (mark, a['name'], a['verdict'], ' · '.join(
+                '%s %s/%s' % (short[k], _n(a['use'][k]), _n(a['capacity'][k])) for k in ('logic', 'ff', 'bsram', 'dsp'))))
+        else:
+            out.append('? %s — %s' % (a['name'], a.get('why', 'failed')))
     b = res.get('build')
-    if b:
+    if b and b.get('skipped'):
+        out.append('place and route on a ULX3S: skipped here (GitHub\'s Tests run does it on every push, in about half an hour)')
+    elif b:
         if b.get('fits'):
             speed = ''
             if b.get('fmax_mhz'):
                 speed = ' · runs at up to %s MHz (%s)' % (b['fmax_mhz'], 'fast enough for the %d MHz clock' % mhz if b.get('fast_enough') else 'TOO SLOW for the %d MHz clock' % mhz)
-            out.append('board build: %s fits%s' % ('✓' if b.get('ok') else '✗', speed))
+            out.append('ULX3S place and route: %s fits%s' % ('✓' if b.get('ok') else '✗', speed))
         else:
-            out.append('board build: ✗ %s (at %s)' % (b.get('why', 'failed'), b.get('step', '?')))
+            out.append('ULX3S place and route: ✗ %s (at %s)' % (b.get('why', 'failed'), b.get('step', '?')))
         if b.get('utilization'):
             out.append('  ' + ' · '.join('%s %s/%s' % (u['label'], _n(u['used']), _n(u['available'])) for u in b['utilization']))
         if b.get('ok'):
@@ -449,26 +461,18 @@ def board_text(res):
             out.append('  %s %s — %s%s' % (mark, p['name'], verdict, (' (' + detail + ')') if detail else ''))
         if any('dsp' in (p.get('over') or []) for p in res['parts']):
             out.append('  (a part with too few multipliers can build the rest out of logic, if there\'s logic to spare)')
-    a = res.get('arty')
-    if a:
-        if a.get('ok'):
-            short = {'logic': 'logic (LUT6)', 'ff': 'flip-flops', 'bsram': 'block RAM (36 Kb)', 'dsp': 'DSP48 multipliers'}
-            mark = {'fits': '✓', 'tight': '~', 'too big': '✗'}[a['verdict']]
-            out.append('the second board: %s %s — %s (%s)' % (mark, a['name'], a['verdict'], ' · '.join(
-                '%s %s/%s' % (short[k], _n(a['use'][k]), _n(a['capacity'][k])) for k in ('logic', 'ff', 'bsram', 'dsp'))))
-        else:
-            out.append('the second board: ? %s — %s' % (a['name'], a.get('why', 'failed')))
     if res.get('virtual'):
         out += ['', res['virtual'].get('text', '')]
+    t = BOARD['tile'] ** 2
+    out += ['', 'what the Arty can do: %d multiply-adds a clock × %d MHz = %.1f billion a second' % (t, ARTY['clock_mhz'], t * ARTY['clock_mhz'] / 1000.0)]
     if b and b.get('fits') and b.get('fmax_mhz'):
-        t = BOARD['tile'] ** 2
-        out += ['', 'what this board can do: %d multiply-adds a clock × %d MHz = %.1f billion a second (the tile could take %s MHz)' % (
-            t, mhz, t * mhz / 1000.0, b['fmax_mhz'])]
+        out.append('on the ULX3S the tile could take %s MHz' % b['fmax_mhz'])
     return '\n'.join(out)
 
 
 def main(argv):
-    ap = argparse.ArgumentParser(description='Check Hyperion fits on a ULX3S 85F (and an Arty A7-100T), and build it for the ULX3S.')
+    ap = argparse.ArgumentParser(description='Check Hyperion fits on an Arty A7-100T, and place and route it on a ULX3S 85F.')
+    ap.add_argument('--pnr', action='store_true', help='place and route on the ULX3S even for a Lab job (it takes about half an hour)')
     ap.add_argument('--job', help='a Lab job (JSON): put its changes in place, then check the parts they touch')
     ap.add_argument('--build-only', action='store_true', help='just the board build, no fit estimates')
     ap.add_argument('--no-virtual', action='store_true', help='skip the virtual board')
@@ -499,7 +503,7 @@ def main(argv):
             lab.LOG('ERROR: ' + res['error'])
             lab.LOG.close()
             return 0
-    res = check(which, changed, args.dir, args.build_only, names, not args.no_virtual, hw_changed)
+    res = check(which, changed, args.dir, args.build_only, names, not args.no_virtual, hw_changed, pnr=args.pnr or not args.job)
     _finish(res, args)
     lab.LOG.close()
     return 0 if args.job or res.get('ok') else 1
