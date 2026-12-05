@@ -100,7 +100,8 @@ module board_tb;
                 end
             endcase
         end
-        #(host_bit_ns * 0.4);           // into the stop bit, then wait for the next start bit
+        // still in the stop bit: straight back to waiting for the next start bit (a slow
+        // computer's stop bit can end just as the next byte begins, with no gap at all)
     end
 
     // the computer sending a byte, with its own clock
@@ -143,7 +144,9 @@ module board_tb;
         out_fd = $fopen(out_name, "w");
         if (script_fd == 0 || out_fd == 0) begin $display("can't open the script or the output"); $finish; end
         $fdisplay(out_fd, "S %0d %0d %0d %0d", BAUD, KMAX, clk_ppm, host_ppm);
-        #(1000);                                         // power comes on
+        // power comes on: the board is in reset for a few microseconds, and a real computer
+        // only finds the board's USB serial port a while later
+        #(100_000);
         forever begin
             got_line = $fscanf(script_fd, "%d %d %d\n", op, a1, a2);
             if (got_line != 3) op = 0;

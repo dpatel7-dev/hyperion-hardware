@@ -152,7 +152,7 @@ def scenario(name, title, baud=115200, kmax=256, host_ppm=0, clk_ppm=0, quick=Tr
 @scenario('power-on', 'power comes on, and the computer says hello')
 def s_power(sc, check, rng, k):
     sc.gap(150)
-    sc.step(Step(PING, then=answer_is(check, 'PING 150 µs after power-on: it says HYP2, 8×8, K up to %d, 27 MHz' % k['kmax'],
+    sc.step(Step(PING, then=answer_is(check, 'PING just after power-on: it says HYP2, 8×8, K up to %d, 27 MHz' % k['kmax'],
                                        test=ping_test(k['kmax'])), out_bytes=14))
     sc.step(stats_step(check, matmuls=0, errors=0))
 
