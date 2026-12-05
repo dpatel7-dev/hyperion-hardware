@@ -333,7 +333,7 @@ class FakeLink:
             K = len(self.a)
             T = self.n
             self.C = [sum(self.a[k][i] * self.b[k][j] for k in range(K)) for i in range(T) for j in range(T)]
-            self.last = K + 2 * T + 6
+            self.last = K + 2 * T + 7
             self.n_mm += 1
             self.macs += T * T * K
             return say(OK, self.last.to_bytes(4, 'little'))
