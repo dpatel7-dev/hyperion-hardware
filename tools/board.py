@@ -2,8 +2,11 @@
 """
 Hyperion board check: does it fit on a real FPGA board, how fast can it run, and does it still work?
 
-The board: Sipeed Tang Nano 20K (Gowin GW2AR-LV18QN88C8/I7, 27 MHz crystal).
-The tools: yosys (synth_gowin), nextpnr-himbaechel, gowin_pack and iverilog, all from the OSS CAD Suite.
+The main board: an Arty A7-100T (AMD Artix-7 XC7A100T, 100 MHz). Its bitstream needs AMD's Vivado, so
+here it's synthesized for its chip (yosys synth_xilinx): how much of the chip Hyperion needs.
+The open-tools check: Hyperion placed and routed for a ULX3S 85F (Lattice ECP5, 25 MHz) with yosys,
+nextpnr-ecp5 and ecppack, all from the OSS CAD Suite: proof it fits a real chip and how fast it can run.
+GitHub's Tests run does that on every push; the Lab's board check skips it (it takes half an hour).
 GitHub installs them (.github/workflows/tests.yml and lab-board.yml); a Codespace usually doesn't have them.
 The chip itself (the Hyperion TPU) comes from the hyperion repo: tools/hw.py says where it looks.
 
@@ -12,12 +15,12 @@ The chip itself (the Hyperion TPU) comes from the hyperion repo: tools/hw.py say
     python3 tools/board.py --job job.json  # for the Lab: the job's changes in place (in both repos), then all of it
 
         --out board.json   the results, as JSON
-        --dir DIR          where the build goes; the bitstream is DIR/hyperion_tangnano20k.fs
+        --dir DIR          where the build goes; the bitstream is DIR/hyperion_ulx3s.bit
         --no-virtual       skip the virtual board
 
 Three kinds of answer:
 
-    the board build    boards/tangnano20k/hyperion_tangnano20k.v, placed and routed for the real chip with
+    the board build    boards/ulx3s/hyperion_ulx3s.v, placed and routed for the real chip with
                        the real pins. Exact: it fits or it doesn't, and the fastest clock it can take.
                        It also makes the bitstream, the file you load onto the board.
     fit estimates      each part on its own, synthesized for this chip but not placed and routed.
@@ -43,44 +46,55 @@ lab = hw.lab()   # the hyperion repo's Lab helpers: the same test list, file han
 import hwtest  # noqa: E402
 
 HW = hw.HW
-HW_PATH = re.compile(r'(rtl|sim|boards/[a-z0-9_]{1,40})/[A-Za-z0-9_][A-Za-z0-9_.-]{0,80}\.(v|cst)')
+HW_PATH = re.compile(r'(rtl|sim|boards/[a-z0-9_]{1,40})/[A-Za-z0-9_][A-Za-z0-9_.-]{0,80}\.(v|lpf|xdc)')
 BOARD = {
-    'name': 'Tang Nano 20K',
-    'chip': 'GW2AR-LV18QN88C8/I7',
-    'family': 'GW2A-18C',          # nextpnr and gowin_pack
-    'synth_family': 'gw2a',        # yosys synth_gowin
-    'clock_mhz': 27,
-    'top': 'hyperion_tangnano20k',
-    'source': 'boards/tangnano20k/hyperion_tangnano20k.v',
-    'pins': 'boards/tangnano20k/tangnano20k.cst',
-    'bitstream': 'hyperion_tangnano20k.fs',
+    'name': 'ULX3S 85F',
+    'chip': 'LFE5U-85F-6BG381C',
+    'clock_mhz': 25,               # the crystal's 25 MHz
+    'tile': 16,                    # 16×16: 256 multiply-adds every clock
+    'top': 'hyperion_ulx3s',
+    'source': 'boards/ulx3s/hyperion_ulx3s.v',
+    'pins': 'boards/ulx3s/ulx3s_v20.lpf',
+    'bitstream': 'hyperion_ulx3s.bit',
 }
-# the board's own parts, each checked on its own (name, top module, files)
+# the second board: an estimate of how much of it Hyperion needs (its bitstream needs Vivado)
+ARTY = {
+    'name': 'Arty A7-100T',
+    'chip': 'XC7A100T-1CSG324C',
+    'clock_mhz': 100,
+    'top': 'hyperion_arty_a7',
+    'source': 'boards/arty_a7/hyperion_arty_a7.v',
+    'capacity': {'logic': 63400, 'ff': 126800, 'bsram': 135, 'dsp': 240},
+}
+# the board's own parts, each checked on its own (name, top module, files), set up the way the ULX3S has them
 PARTS = [
-    ('Hyperion tile (8×8 multiply-adds)', 'hyperion_tile', ['core:hyperion_tile.v']),
+    ('Hyperion tile (16×16 multiply-adds)', 'hyperion_tile', ['core:hyperion_tile.v']),
     ('Hyperion TPU (the tile + memory + commands)', 'hyperion_tpu', ['core:hyperion_tile.v', 'core:hyperion_tpu.v']),
     ('serial port receiver', 'hb_uart_rx', ['rtl/hb_uart.v']),
-    ('FIFO (512 bytes)', 'hb_fifo', ['rtl/hb_fifo.v']),
+    ('FIFO (2 KB)', 'hb_fifo', ['rtl/hb_fifo.v']),
 ]
-CAPACITY = {'logic': 20736, 'ff': 15552, 'bsram': 46, 'dsp': 48}
-LABELS = {'logic': 'logic (LUT4)', 'ff': 'flip-flops', 'bsram': 'block RAM', 'dsp': 'multipliers (18×18)'}
-BUILD_TIMEOUT = 900
-FIT_TIMEOUT = 420
-FIT_BUDGET = 1100      # seconds: after this, parts that haven't started are skipped
+PART_PARAMS = {'hyperion_tile': {'N': 16, 'DSP_ROWS': 9}, 'hyperion_tpu': {'N': 16, 'DSP_ROWS': 9}, 'hb_fifo': {'DEPTH': 2048},
+               'hb_uart_rx': {'CLKS_PER_BIT': 50}}
+CAPACITY = {'logic': 83640, 'ff': 83640, 'bsram': 208, 'dsp': 156}
+LABELS = {'logic': 'logic (LUT4)', 'ff': 'flip-flops', 'bsram': 'block RAM (18 Kb)', 'dsp': 'multipliers (18×18)'}
+BUILD_TIMEOUT = 2700
+FIT_TIMEOUT = 600
+FIT_BUDGET = 1400      # seconds: after this, parts that haven't started are skipped
 WORKERS = max(1, min(4, os.cpu_count() or 2))
 
-# What each Gowin cell yosys makes uses up. ALUs (adders) sit in LUT spots; LUT RAM takes 4 of them.
-LOGIC_CELLS = {'LUT1': 1, 'LUT2': 1, 'LUT3': 1, 'LUT4': 1, 'ALU': 1,
-               'RAM16S1': 4, 'RAM16S2': 4, 'RAM16S4': 4, 'RAM16SDP1': 4, 'RAM16SDP2': 4, 'RAM16SDP4': 4}
-BSRAM_CELLS = {'SP', 'SPX9', 'SDP', 'SDPX9', 'SDPB', 'SDPX9B', 'DP', 'DPX9', 'DPB', 'DPX9B', 'ROM', 'ROMX9', 'pROM', 'pROMX9'}
-DSP_CELLS = {'MULT9X9': 0.5, 'MULT18X18': 1, 'MULT36X36': 4, 'MULTALU18X18': 1, 'MULTALU36X18': 2,
-             'MULTADDALU18X18': 2, 'PADD9': 0.5, 'PADD18': 1, 'ALU54D': 1}
+# What each ECP5 cell yosys makes uses up. A CCU2C (two bits of an adder) takes 2 LUT spots; LUT RAM takes 4.
+LOGIC_CELLS = {'LUT4': 1, 'CCU2C': 2, 'TRELLIS_DPR16X4': 4, 'DPR16X4C': 4}
+FF_CELLS = {'TRELLIS_FF'}
+BSRAM_CELLS = {'DP16KD': 1, 'PDPW16KD': 1}
+DSP_CELLS = {'MULT18X18D': 1}
+# the same for the Arty's Xilinx 7-series cells (a LUT6 is one "logic" there; RAMB18 is half a RAMB36)
+X7_LOGIC = {'LUT1': 1, 'LUT2': 1, 'LUT3': 1, 'LUT4': 1, 'LUT5': 1, 'LUT6': 1, 'LUT6_2': 1,
+            'RAM32M': 4, 'RAM64M': 4, 'RAM32X1D': 2, 'RAM64X1D': 2, 'RAM128X1D': 4, 'SRL16E': 1, 'SRLC32E': 1}
+X7_BSRAM = {'RAMB36E1': 1, 'RAMB18E1': 0.5}
 # nextpnr's names for the chip's parts, in words
-BEL_NAMES = {'LUT4': 'logic (LUT4)', 'ALU': 'adders (ALU)', 'DFF': 'flip-flops', 'BSRAM': 'block RAM', 'RAM16SDP4': 'LUT RAM',
-             'MULT18X18': 'multipliers (18×18)', 'MULT9X9': 'multipliers (9×9)', 'MULT36X36': 'multipliers (36×36)',
-             'MULTALU18X18': 'multiply-adders', 'MULTADDALU18X18': 'multiply-adders', 'MULTALU36X18': 'multiply-adders',
-             'ALU54D': 'wide adders', 'PADD18': 'pre-adders', 'PADD9': 'pre-adders', 'DSP': 'DSP blocks',
-             'IOB': 'pins', 'BUFG': 'clock lines', 'PLL': 'clock makers (PLL)', 'rPLL': 'clock makers (PLL)'}
+BEL_NAMES = {'TRELLIS_COMB': 'logic (LUT4)', 'TRELLIS_FF': 'flip-flops', 'TRELLIS_SLICE': 'slices (2 LUT4s each)',
+             'TRELLIS_RAMW': 'LUT RAM', 'DP16KD': 'block RAM (18 Kb)', 'MULT18X18D': 'multipliers (18×18)',
+             'ALU54B': 'wide adders', 'TRELLIS_IO': 'pins', 'EHXPLLL': 'clock makers (PLL)', 'DCCA': 'clock lines'}
 # the order they're listed in; everything else nextpnr counts (GND, VCC, the wide multiplexers...) is left out
 BEL_ORDER = list(BEL_NAMES)
 
@@ -90,11 +104,11 @@ def version(args):
 
 
 def tools():
-    return {'yosys': version(['yosys', '-V']), 'nextpnr': version(['nextpnr-himbaechel', '--version'])}
+    return {'yosys': version(['yosys', '-V']), 'nextpnr': version(['nextpnr-ecp5', '--version'])}
 
 
 def have_tools():
-    return all(shutil.which(t) for t in ('yosys', 'nextpnr-himbaechel', 'gowin_pack'))
+    return all(shutil.which(t) for t in ('yosys', 'nextpnr-ecp5', 'ecppack'))
 
 
 def part_files(files):
@@ -104,26 +118,37 @@ def part_files(files):
 
 # ── how much of the chip ────────────────────────────────────────────────────────────────────────────
 
-def use_of(by_type):
-    """yosys's cell counts for a Gowin netlist → how much of each kind of resource it uses."""
+def use_of(by_type, x7=False):
+    """yosys's cell counts for an ECP5 netlist (or, with x7=True, a Xilinx 7-series one) → how much of each
+    kind of resource it uses."""
     use = {'logic': 0, 'ff': 0, 'bsram': 0, 'dsp': 0}
     for cell, n in by_type.items():
         cell = cell.lstrip('\\$')
-        if cell in LOGIC_CELLS:
+        if x7:
+            if cell in X7_LOGIC:
+                use['logic'] += X7_LOGIC[cell] * n
+            elif cell.startswith('FD'):
+                use['ff'] += n
+            elif cell in X7_BSRAM:
+                use['bsram'] += X7_BSRAM[cell] * n
+            elif cell.startswith('DSP48'):
+                use['dsp'] += n
+        elif cell in LOGIC_CELLS:
             use['logic'] += LOGIC_CELLS[cell] * n
-        elif cell.startswith('DFF'):
+        elif cell in FF_CELLS or cell.startswith('FD1'):
             use['ff'] += n
         elif cell in BSRAM_CELLS:
-            use['bsram'] += n
+            use['bsram'] += BSRAM_CELLS[cell] * n
         elif cell in DSP_CELLS:
             use['dsp'] += DSP_CELLS[cell] * n
-    use['dsp'] = round(use['dsp'], 1)
+    use['bsram'] = round(use['bsram'], 1)
     return use
 
 
-def judge(use):
+def judge(use, capacity=None):
     """Percent of the board for each resource, and a verdict: fits, tight or too big."""
-    pct = {k: round(100.0 * use[k] / CAPACITY[k], 1) for k in CAPACITY}
+    capacity = capacity or CAPACITY
+    pct = {k: round(100.0 * use[k] / capacity[k], 1) for k in capacity}
     worst = max(pct.values()) if pct else 0
     verdict = 'fits' if worst <= 80 else 'tight' if worst <= 100 else 'too big'
     return pct, verdict, worst
@@ -143,27 +168,26 @@ def stat_counts(path):
     return total
 
 
-def synth_script(files, top, work, json_out=None, iopads=False):
+def synth_script(files, top, work, json_out=None, params=None, x7=False):
     stat = os.path.join(work, 'stat.json')
-    s = 'read_verilog %s; synth_gowin -family %s -top %s%s%s; tee -q -o %s stat -json' % (
-        ' '.join(files), BOARD['synth_family'], top, '' if iopads else ' -noiopads',
-        (' -json ' + json_out) if json_out else '', stat)
+    chparam = ''
+    if params:
+        chparam = 'chparam %s %s; ' % (' '.join('-set %s %d' % kv for kv in sorted(params.items())), top)
+    synth = 'synth_xilinx -family xc7 -top %s' % top if x7 else 'synth_ecp5 -top %s' % top
+    s = 'read_verilog %s; %s%s%s; tee -q -o %s stat -json' % (
+        ' '.join(files), chparam, synth, (' -json ' + json_out) if json_out else '', stat)
     return s, stat
 
 
 def fit(name, top, files, deadline):
-    """Synthesize one part for the Tang Nano 20K and say how much of the chip it needs."""
+    """Synthesize one part for the ULX3S's ECP5 and say how much of the chip it needs."""
     base = {'name': name, 'top': top, 'files': [hw.rel(f) for f in files]}
     if time.time() > deadline:
         return dict(base, ok=False, why='skipped: the board check ran out of time', seconds=0)
     work = tempfile.mkdtemp(prefix='hyperion_fit_')
     try:
-        script, stat = synth_script(files, top, work)
+        script, stat = synth_script(files, top, work, params=PART_PARAMS.get(top))
         code, out, secs = lab.run(['yosys', '-q', '-p', script], FIT_TIMEOUT)
-        if code != 0 and '-noiopads' in out:          # an older yosys without -noiopads
-            script, stat = synth_script(files, top, work, iopads=True)
-            code, out, secs2 = lab.run(['yosys', '-q', '-p', script], FIT_TIMEOUT)
-            secs += secs2
         if code != 0 or not os.path.exists(stat):
             why = 'ran out of time (%d s)' % FIT_TIMEOUT if code is None else 'yosys stopped with an error'
             return dict(base, ok=False, why=why, seconds=secs, problems=lab.problems(out), tail=lab.tail(out))
@@ -189,10 +213,10 @@ def build(out_dir):
     res = {'top': BOARD['top'], 'files': [hw.rel(f) for f in files], 'ok': False, 'fits': False}
     t0 = time.time()
     netlist = os.path.join(out_dir, 'hyperion_synth.json')
-    routed = os.path.join(out_dir, 'hyperion_routed.json')
+    routed = os.path.join(out_dir, 'hyperion_routed.config')
     report = os.path.join(out_dir, 'nextpnr_report.json')
     bit = os.path.join(out_dir, BOARD['bitstream'])
-    script, stat = synth_script(files, BOARD['top'], out_dir, json_out=netlist, iopads=True)
+    script, stat = synth_script(files, BOARD['top'], out_dir, json_out=netlist)
     code, out, _ = lab.run(['yosys', '-q', '-l', os.path.join(out_dir, 'yosys.log'), '-p', script], BUILD_TIMEOUT)
     if code != 0 or not os.path.exists(netlist):
         res.update(step='synthesis', why='yosys stopped with an error' if code else 'synthesis ran out of time',
@@ -202,11 +226,12 @@ def build(out_dir):
         res['synth_use'] = use_of(stat_counts(stat))
     except (OSError, ValueError):
         pass
-    code, out, _ = lab.run(['nextpnr-himbaechel', '--json', netlist, '--write', routed, '--device', BOARD['chip'],
-                            '--vopt', 'family=' + BOARD['family'], '--vopt', 'cst=' + os.path.join(HW, BOARD['pins']),
-                            '--freq', str(BOARD['clock_mhz']), '--report', report], BUILD_TIMEOUT)
+    code, out, _ = lab.run(['nextpnr-ecp5', '--85k', '--package', 'CABGA381', '--speed', '6', '--json', netlist,
+                            '--lpf', os.path.join(HW, BOARD['pins']), '--textcfg', routed,
+                            '--freq', str(BOARD['clock_mhz']), '--report', report, '--seed', '1', '--router', 'router2'], BUILD_TIMEOUT)
     with open(os.path.join(out_dir, 'nextpnr.log'), 'w', encoding='utf-8') as f:
         f.write(out)
+    res['critical_path'] = critical_path(out)
     rep = {}
     try:
         with open(report, encoding='utf-8') as f:
@@ -215,7 +240,7 @@ def build(out_dir):
         pass
     util = rep.get('utilization') or {}
     res['utilization'] = [{'name': k, 'label': BEL_NAMES[k], 'used': util[k].get('used', 0), 'available': util[k].get('available', 0)}
-                          for k in BEL_ORDER if isinstance(util.get(k), dict) and (util[k].get('used') or k in ('LUT4', 'DFF', 'BSRAM'))]
+                          for k in BEL_ORDER if isinstance(util.get(k), dict) and (util[k].get('used') or k in ('TRELLIS_COMB', 'TRELLIS_FF', 'DP16KD', 'MULT18X18D'))]
     clocks = []
     for net, v in (rep.get('fmax') or {}).items():
         if isinstance(v, dict) and v.get('achieved'):
@@ -230,13 +255,57 @@ def build(out_dir):
         res.update(step='place and route', why=why, problems=lab.problems(out), tail=lab.tail(out), seconds=round(time.time() - t0, 1))
         return res
     res['fits'] = True
-    code, out, _ = lab.run(['gowin_pack', '-d', BOARD['family'], '-o', bit, routed], 300)
+    code, out, _ = lab.run(['ecppack', '--compress', routed, bit], 300)
     if code != 0 or not os.path.exists(bit):
-        res.update(step='bitstream', why='gowin_pack couldn\'t make the bitstream', problems=lab.problems(out), tail=lab.tail(out),
+        res.update(step='bitstream', why='ecppack couldn\'t make the bitstream', problems=lab.problems(out), tail=lab.tail(out),
                    seconds=round(time.time() - t0, 1))
         return res
     res.update(ok=True, bitstream=BOARD['bitstream'], bitstream_bytes=os.path.getsize(bit), seconds=round(time.time() - t0, 1))
     return res
+
+
+def critical_path(log):
+    """The slowest path nextpnr found, in a few lines: where it starts, the nets it goes through, how long."""
+    lines = log.splitlines()
+    at = next((i for i, line in enumerate(lines) if 'Critical path report for clock' in line), None)
+    if at is None:
+        return []
+    keep = []
+    for line in lines[at + 1:at + 120]:
+        text = re.sub(r'^Info:\s*', '', line).strip()
+        if not text or text.startswith('Critical path report') or text.startswith('Max frequency'):
+            if keep:
+                break
+            continue
+        if 'Source' in text or ' Net ' in ' ' + text or text.endswith('routing') or 'Sink' in text:
+            keep.append(re.sub(r'\s+', ' ', text)[:160])
+    if len(keep) > 16:
+        keep = keep[:8] + ['…'] + keep[-7:]
+    return keep
+
+
+def arty_fit(deadline):
+    """The whole of Hyperion on the second board, the Arty A7-100T: synthesized for its Artix-7 (an estimate:
+    placing, routing and the bitstream are Vivado's job there)."""
+    files = hw.core_files() + hw.rtl_files() + [os.path.join(HW, ARTY['source'])]
+    base = {'name': 'the whole board on an %s (%s, %d MHz)' % (ARTY['name'], ARTY['chip'], ARTY['clock_mhz']),
+            'top': ARTY['top'], 'files': [hw.rel(f) for f in files]}
+    if time.time() > deadline:
+        return dict(base, ok=False, why='skipped: the board check ran out of time', seconds=0)
+    work = tempfile.mkdtemp(prefix='hyperion_arty_')
+    try:
+        script, stat = synth_script(files, ARTY['top'], work, x7=True)
+        code, out, secs = lab.run(['yosys', '-q', '-p', script], FIT_TIMEOUT)
+        if code != 0 or not os.path.exists(stat):
+            why = 'ran out of time (%d s)' % FIT_TIMEOUT if code is None else 'yosys stopped with an error'
+            return dict(base, ok=False, why=why, seconds=secs, problems=lab.problems(out), tail=lab.tail(out))
+        use = use_of(stat_counts(stat), x7=True)
+        pct, verdict, worst = judge(use, ARTY['capacity'])
+        over = [k for k in ('logic', 'ff', 'bsram', 'dsp') if pct[k] > 100]
+        return dict(base, ok=True, use=use, pct=pct, verdict=verdict, worst=worst, over=over, seconds=secs,
+                    capacity=ARTY['capacity'])
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 # ── which parts to check ────────────────────────────────────────────────────────────────────────────
@@ -274,7 +343,7 @@ def apply_hw_files(files):
     for f in files:
         path, content = str(f.get('path', '')).strip(), f.get('content', '')
         if not HW_PATH.fullmatch(path) or '..' in path:
-            raise ValueError('not a hyperion-hardware file: %r (use rtl/NAME.v, sim/NAME.v or boards/BOARD/NAME.v)' % path)
+            raise ValueError('not a hyperion-hardware file: %r (use rtl/NAME.v, sim/NAME.v, or boards/BOARD/NAME.v, .lpf or .xdc)' % path)
         if not isinstance(content, str):
             raise ValueError('%s has no text' % path)
         full = os.path.join(HW, path)
@@ -303,7 +372,7 @@ def build_line(b):
     return '✗ board build: %s (at %s)' % (b.get('why', 'failed'), b.get('step', '?'))
 
 
-def check(which='all', changed=None, out_dir=None, build_only=False, names=None, virtual=True, hw_changed=None):
+def check(which='all', changed=None, out_dir=None, build_only=False, names=None, virtual=True, hw_changed=None, pnr=True):
     started = time.time()
     out_dir = out_dir or tempfile.mkdtemp(prefix='hyperion_board_')
     res = {'board': BOARD['name'], 'chip': BOARD['chip'], 'clock_mhz': BOARD['clock_mhz'], 'capacity': CAPACITY,
@@ -313,7 +382,7 @@ def check(which='all', changed=None, out_dir=None, build_only=False, names=None,
            'hw_commit_full': hw.first_line(['git', '-C', HW, 'rev-parse', 'HEAD']),     # the Lab saves a board change from here
            'changed': (changed or []) + (hw_changed or [])}
     if not have_tools():
-        res['error'] = 'The board tools (yosys, nextpnr-himbaechel, gowin_pack) aren\'t installed here. GitHub installs them for the Lab.'
+        res['error'] = 'The board tools (yosys, nextpnr-ecp5, ecppack) aren\'t installed here. GitHub installs them for the Lab.'
         res['text'] = board_text(res)
         lab.LOG('ERROR: ' + res['error'])
         return res
@@ -328,20 +397,23 @@ def check(which='all', changed=None, out_dir=None, build_only=False, names=None,
     with concurrent.futures.ThreadPoolExecutor(max_workers=WORKERS) as pool:
         # the virtual board runs at the same time, with its own threads
         vboard = pool.submit(hwtest.run, None, True, False, None, lab.LOG) if virtual and not build_only else None
-        built = pool.submit(build, out_dir)
+        built = pool.submit(build, out_dir) if pnr else None
         fits = [pool.submit(fit, name, top, files, deadline) for name, top, files in parts]
-        for f in concurrent.futures.as_completed([built] + fits):
+        arty = pool.submit(arty_fit, deadline)
+        for f in concurrent.futures.as_completed(([built] if built else []) + fits + [arty]):
             r = f.result()
             lab.LOG(build_line(r) if f is built else part_line(r))
-        res['build'] = built.result()
+        res['build'] = built.result() if built else {'skipped': True}
         res['parts'] = [f.result() for f in fits]
+        res['arty'] = arty.result()
         if vboard:
             try:
                 res['virtual'] = vboard.result()
             except Exception as e:  # noqa: BLE001 (the virtual board never stops the board check)
                 res['virtual'] = {'ok': False, 'scenarios': [], 'text': 'the virtual board crashed: %s' % e}
-    b = res['build']
-    res['ok'] = bool(b.get('ok')) and (not res.get('virtual') or res['virtual'].get('ok', False))
+    b, a = res['build'], res.get('arty') or {}
+    built_ok = b.get('ok') if not b.get('skipped') else a.get('ok') and a.get('verdict') != 'too big'
+    res['ok'] = bool(built_ok) and (not res.get('virtual') or res['virtual'].get('ok', False))
     lab.LOG('board check done (%d s)' % round(time.time() - started))
     res['seconds'] = round(time.time() - started, 1)
     res['text'] = board_text(res)
@@ -356,22 +428,40 @@ def _n(x):
 
 def board_text(res):
     """The board check as plain text, for the Lab report."""
-    out = ['──── board check: %s (%s, %d MHz) ────' % (res.get('board', BOARD['name']), res.get('chip', BOARD['chip']), res.get('clock_mhz', 27))]
+    mhz = res.get('clock_mhz', BOARD['clock_mhz'])
+    out = ['──── board check: %s (main board) · %s (open-tools place and route) ────' % (ARTY['name'], res.get('board', BOARD['name']))]
     if res.get('hw_commit'):
         out.append('hyperion-hardware %s · hyperion %s' % (res['hw_commit'], res.get('core_commit', '?')))
     if res.get('changed'):
         out.append('changed: ' + ', '.join(('hardware/' if c.get('repo') == 'hardware' else '') + c['path'] for c in res['changed']))
     if res.get('error'):
         out.append('ERROR: ' + res['error'])
+    a = res.get('arty')
+    if a:
+        if a.get('ok'):
+            short = {'logic': 'logic (LUT6)', 'ff': 'flip-flops', 'bsram': 'block RAM (36 Kb)', 'dsp': 'DSP48 multipliers'}
+            mark = {'fits': '✓', 'tight': '~', 'too big': '✗'}[a['verdict']]
+            out.append('%s %s — %s (%s)' % (mark, a['name'], a['verdict'], ' · '.join(
+                '%s %s/%s' % (short[k], _n(a['use'][k]), _n(a['capacity'][k])) for k in ('logic', 'ff', 'bsram', 'dsp'))))
+        else:
+            out.append('? %s — %s' % (a['name'], a.get('why', 'failed')))
     b = res.get('build')
-    if b:
+    if b and b.get('skipped'):
+        out.append('place and route on a ULX3S: skipped here (GitHub\'s Tests run does it on every push, in about half an hour)')
+    elif b:
         if b.get('fits'):
             speed = ''
             if b.get('fmax_mhz'):
-                speed = ' · runs at up to %s MHz (%s)' % (b['fmax_mhz'], 'fast enough for the 27 MHz clock' if b.get('fast_enough') else 'TOO SLOW for the 27 MHz clock')
-            out.append('board build: %s fits%s' % ('✓' if b.get('ok') else '✗', speed))
+                speed = ' · runs at up to %s MHz (%s)' % (b['fmax_mhz'], 'fast enough for the %d MHz clock' % mhz if b.get('fast_enough') else 'TOO SLOW for the %d MHz clock' % mhz)
+            out.append('ULX3S place and route: %s fits%s' % ('✓' if b.get('ok') else '✗', speed))
+            if b.get('critical_path') and not b.get('fast_enough', True):
+                out.append('  the slowest path (where to add a register):')
+                out += ['    ' + line for line in b['critical_path']]
         else:
-            out.append('board build: ✗ %s (at %s)' % (b.get('why', 'failed'), b.get('step', '?')))
+            out.append('ULX3S place and route: ✗ %s (at %s)' % (b.get('why', 'failed'), b.get('step', '?')))
+            if b.get('critical_path'):
+                out.append('  the slowest path (where to add a register):')
+                out += ['    ' + line for line in b['critical_path']]
         if b.get('utilization'):
             out.append('  ' + ' · '.join('%s %s/%s' % (u['label'], _n(u['used']), _n(u['available'])) for u in b['utilization']))
         if b.get('ok'):
@@ -400,14 +490,16 @@ def board_text(res):
             out.append('  (a part with too few multipliers can build the rest out of logic, if there\'s logic to spare)')
     if res.get('virtual'):
         out += ['', res['virtual'].get('text', '')]
+    t = BOARD['tile'] ** 2
+    out += ['', 'what the Arty can do: %d multiply-adds a clock × %d MHz = %.1f billion a second' % (t, ARTY['clock_mhz'], t * ARTY['clock_mhz'] / 1000.0)]
     if b and b.get('fits') and b.get('fmax_mhz'):
-        out += ['', 'what this board can do: 64 multiply-adds a clock × %d MHz = %.2f billion a second (the tile could take %s MHz)' % (
-            BOARD['clock_mhz'], 64 * BOARD['clock_mhz'] / 1000.0, b['fmax_mhz'])]
+        out.append('on the ULX3S the tile could take %s MHz' % b['fmax_mhz'])
     return '\n'.join(out)
 
 
 def main(argv):
-    ap = argparse.ArgumentParser(description='Check Hyperion fits on a Tang Nano 20K, and build it for the board.')
+    ap = argparse.ArgumentParser(description='Check Hyperion fits on an Arty A7-100T, and place and route it on a ULX3S 85F.')
+    ap.add_argument('--pnr', action='store_true', help='place and route on the ULX3S even for a Lab job (it takes about half an hour)')
     ap.add_argument('--job', help='a Lab job (JSON): put its changes in place, then check the parts they touch')
     ap.add_argument('--build-only', action='store_true', help='just the board build, no fit estimates')
     ap.add_argument('--no-virtual', action='store_true', help='skip the virtual board')
@@ -438,7 +530,7 @@ def main(argv):
             lab.LOG('ERROR: ' + res['error'])
             lab.LOG.close()
             return 0
-    res = check(which, changed, args.dir, args.build_only, names, not args.no_virtual, hw_changed)
+    res = check(which, changed, args.dir, args.build_only, names, not args.no_virtual, hw_changed, pnr=args.pnr or not args.job)
     _finish(res, args)
     lab.LOG.close()
     return 0 if args.job or res.get('ok') else 1

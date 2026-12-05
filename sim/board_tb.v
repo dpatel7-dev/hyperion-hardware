@@ -2,10 +2,10 @@
 // ═════════════════════════════════════════════════════
 // THE VIRTUAL BOARD
 //
-// A Tang Nano 20K in simulation, with the real world
+// Hyperion's board (the Arty A7-100T's) in simulation, with the real world
 // around it, the way tools/hwtest.py sets it up:
 //
-//   • the 27 MHz crystal, a little off if you like
+//   • the 100 MHz clock, a little off if you like
 //     (real crystals are, by up to 50 ppm)
 //   • the computer's serial port, with its own clock,
 //     which can run a few percent fast or slow
@@ -34,11 +34,14 @@
 // synthesized netlist instead (no peeking inside then).
 // ═════════════════════════════════════════════════════
 module board_tb;
-    parameter BAUD       = 115_200;
+    parameter N          = 16;           // the tile
+    parameter DSP_ROWS   = 14;
+    parameter CLK_HZ     = 100_000_000;
+    parameter BAUD       = 2_000_000;
     parameter KMAX       = 256;
     parameter TIMEOUT_MS = 2;            // short, so a stuck command can be seen in a short simulation
-    parameter DEBOUNCE   = 2700;         // 100 µs (the real board waits 10 ms)
-    parameter STRETCH    = 27000;        // 1 ms
+    parameter DEBOUNCE   = CLK_HZ / 10_000;  // 100 µs (the real board waits 10 ms)
+    parameter STRETCH    = CLK_HZ / 1_000;   // 1 ms
 
     // ── the crystal ──
     integer clk_ppm = 0;
@@ -46,24 +49,24 @@ module board_tb;
     reg     clk = 0;
     initial begin
         if (!$value$plusargs("clk_ppm=%d", clk_ppm)) clk_ppm = 0;
-        half_ns = 1.0e9 / (2.0 * 27.0e6 * (1.0 + clk_ppm / 1.0e6));
+        half_ns = 1.0e9 / (2.0 * CLK_HZ * (1.0 + clk_ppm / 1.0e6));
         forever #(half_ns) clk = ~clk;
     end
 
     // ── the board ──
-    reg        key_reset = 0, key_user = 0;
+    reg        btn_reset = 0, btn_user = 0;
     reg        to_board = 1;             // the wire into the FPGA (idle is 1)
     wire       from_board;
-    wire [5:0] led_n;
+    wire [5:0] led;
 `ifdef GATES
     // the netlist yosys made: its settings were fixed when it was made (tools/hwtest.py passes the same ones here)
-    hyperion_tangnano20k_sim dut (
+    hyperion_board_sim dut (
 `else
-    hyperion_tangnano20k_sim #(.BAUD(BAUD), .KMAX(KMAX), .TIMEOUT_MS(TIMEOUT_MS), .DEBOUNCE(DEBOUNCE), .STRETCH(STRETCH)) dut (
+    hyperion_board_sim #(.N(N), .DSP_ROWS(DSP_ROWS), .CLK_HZ(CLK_HZ), .BAUD(BAUD), .KMAX(KMAX), .TIMEOUT_MS(TIMEOUT_MS),
+                         .DEBOUNCE(DEBOUNCE), .STRETCH(STRETCH)) dut (
 `endif
-        .clk(clk), .key_reset(key_reset), .key_user(key_user),
-        .uart_rx(to_board), .uart_tx(from_board), .led_n(led_n));
-    wire [5:0] led = ~led_n;
+        .clk(clk), .btn_reset(btn_reset), .btn_user(btn_user),
+        .uart_rx(to_board), .uart_tx(from_board), .led(led));
 
     // ── the computer's serial port ──
     integer host_ppm = 0;                // its clock: + is fast, - is slow (in millionths)
@@ -116,7 +119,7 @@ module board_tb;
 
     // a button that bounces: it flickers a few times before it settles, both ways
     task button(input user, input v);
-        if (user) key_user = v; else key_reset = v;
+        if (user) btn_user = v; else btn_reset = v;
     endtask
     task press(input user, input integer hold_us, input integer bounces);
         integer i;

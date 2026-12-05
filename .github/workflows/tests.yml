@@ -1,7 +1,7 @@
 # On every push and pull request:
 #   test    the board's parts, the old v1 board, the pretend board and the virtual board
 #           (./run_tests.sh, the same as in a Codespace)
-#   board   Hyperion built for a real Tang Nano 20K (does it fit, how fast can it run), the gate-level
+#   board   Hyperion built for a real ULX3S 85F (does it fit, how fast can it run) and checked on an Arty A7-100T, the gate-level
 #           virtual board, and the bitstream to load onto the board (in the run's Artifacts)
 #
 # The chip comes from github.com/dpatel7-dev/hyperion, checked out into core/: the branch with the
@@ -25,7 +25,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Which hyperion to use
@@ -60,7 +60,7 @@ jobs:
 
   board:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@v4
       - name: Which hyperion to use
@@ -81,7 +81,7 @@ jobs:
         uses: YosysHQ/setup-oss-cad-suite@v4
         with:
           github-token: ${{ github.token }}
-      - name: Build Hyperion for the Tang Nano 20K, and check each part's fit
+      - name: Build Hyperion for the ULX3S 85F, check each part's fit, and check the Arty A7-100T
         run: |
           set -o pipefail
           python3 tools/board.py --no-virtual --out "$RUNNER_TEMP/board.json" --dir "$RUNNER_TEMP/build" | tee "$RUNNER_TEMP/board.txt"
@@ -93,7 +93,7 @@ jobs:
       - name: Keep the bitstream
         uses: actions/upload-artifact@v4
         with:
-          name: hyperion-tangnano20k-bitstream
-          path: ${{ runner.temp }}/build/hyperion_tangnano20k.fs
+          name: hyperion-ulx3s-bitstream
+          path: ${{ runner.temp }}/build/hyperion_ulx3s.bit
           retention-days: 30
           if-no-files-found: ignore

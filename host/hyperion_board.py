@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """
-Talk to Hyperion on a real board: a Tang Nano 20K plugged into your Raspberry Pi (or any Linux or Mac).
+Talk to Hyperion on a real board: an Arty A7-100T (or a ULX3S 85F) plugged into a Jetson, a Raspberry Pi or a Mac.
 
     python3 host/hyperion_board.py ping                # is it there? what is it?
     python3 host/hyperion_board.py test                # the self-test: every command, checked against Python
-    python3 host/hyperion_board.py matmul 64 256 64    # multiply a 64×256 by a 256×64, in 8×8 tiles
+    python3 host/hyperion_board.py matmul 64 256 64    # multiply a 64×256 by a 256×64, in 16×16 tiles
     python3 host/hyperion_board.py net                 # a small neural network, layer by layer on the board
     python3 host/hyperion_board.py bench               # how fast: the tile, and the wire
     python3 host/hyperion_board.py stats               # what it has done, and what went wrong
     python3 host/hyperion_board.py leds 101010         # take the LEDs over (leds off gives them back)
 
         --port /dev/ttyUSB1   which serial port (without it, it tries each one until Hyperion answers)
-        --baud 115200         the board's speed (the bitstream is built for 115200)
+        --baud 2000000        the board's speed (the Arty's bitstream: 2,000,000 bits a second; the ULX3S's: 1,000,000).
+                              Without it, it tries 2,000,000 and then 1,000,000.
+
+The size of the tile (16×16 on the big boards) comes from the board itself: its PING says it.
 
 The same code runs the virtual board (tools/hwtest.py): the commands, the tiling and the checks are
 all in here, and only the wire is different. Python's standard library only: nothing to install.
@@ -36,7 +39,9 @@ NAMES = {PING: 'PING', LOAD_A: 'LOAD_A', LOAD_B: 'LOAD_B', MATMUL: 'MATMUL', REA
 OK, E_CHECK, E_COMMAND, E_LENGTH, E_SHAPE, E_TIMEOUT = 0x00, 0xE1, 0xE2, 0xE3, 0xE4, 0xE5
 STATUS = {OK: 'OK', E_CHECK: 'wrong check byte', E_COMMAND: 'unknown command', E_LENGTH: 'wrong length',
           E_SHAPE: "A and B don't fit together", E_TIMEOUT: 'the command stopped halfway'}
-TILE = 8
+TILE = 16                  # the big boards' tile; a board's PING says its own
+BAUD = 2_000_000           # the Arty's bitstream (a ULX3S's is 1,000,000: open() tries both)
+MHZ = 100                  # the Arty runs Hyperion at 100 MHz
 
 
 class BoardError(Exception):
@@ -149,11 +154,12 @@ class Step:
             self.then(ans)
 
 
-def plan_matmul(A, B, relu=False, shift=None, kmax=256, label='matmul'):
-    """The steps for C = A × B of any size: 8×8 tiles of C, K in pieces of at most kmax.
+def plan_matmul(A, B, relu=False, shift=None, kmax=256, label='matmul', tile=None):
+    """The steps for C = A × B of any size: tiles of C (16×16 on the big boards), K in pieces of at most kmax.
     Returns (steps, result) where result() is C once every step has its answer.
     When K fits, Hyperion does ReLU and the int8 rounding itself; when it doesn't, it sends the
     32-bit sums of each piece, and they're added up (and rounded) here, exactly the same way."""
+    T = tile or TILE
     M, K, N = len(A), len(A[0]), len(B[0])
     if len(B) != K:
         raise ValueError('A is %d×%d and B is %d×%d: A\'s columns must match B\'s rows' % (M, K, len(B), N))
@@ -168,8 +174,8 @@ def plan_matmul(A, B, relu=False, shift=None, kmax=256, label='matmul'):
             if ans is None or not ans.ok:
                 problems.append('%s tile (%d, %d): %s' % (label, i0, j0, ans.why() if ans else 'no answer'))
                 return
-            for t in range(TILE * TILE):
-                i, j = i0 + t // TILE, j0 + t % TILE
+            for t in range(T * T):
+                i, j = i0 + t // T, j0 + t % T
                 if i < M and j < N:
                     C[i][j] += s8(ans.payload[t]) if int8 else s32(ans.payload, 4 * t)
         return got
@@ -180,18 +186,18 @@ def plan_matmul(A, B, relu=False, shift=None, kmax=256, label='matmul'):
                 problems.append('%s %s: %s' % (label, what, ans.why() if ans else 'no answer'))
         return got
 
-    for i0 in range(0, M, TILE):
+    for i0 in range(0, M, T):
         for k0, kk in pieces:
-            a = bytes((A[i0 + i][k0 + k] & 0xFF) if i0 + i < M else 0 for k in range(kk) for i in range(TILE))
-            steps.append(Step(LOAD_A, a, '%s LOAD_A rows %d-%d' % (label, i0, i0 + TILE - 1), expect('LOAD_A'), out_bytes=7))
-            for j0 in range(0, N, TILE):
-                b = bytes((B[k0 + k][j0 + j] & 0xFF) if j0 + j < N else 0 for k in range(kk) for j in range(TILE))
+            a = bytes((A[i0 + i][k0 + k] & 0xFF) if i0 + i < M else 0 for k in range(kk) for i in range(T))
+            steps.append(Step(LOAD_A, a, '%s LOAD_A rows %d-%d' % (label, i0, i0 + T - 1), expect('LOAD_A'), out_bytes=7))
+            for j0 in range(0, N, T):
+                b = bytes((B[k0 + k][j0 + j] & 0xFF) if j0 + j < N else 0 for k in range(kk) for j in range(T))
                 steps.append(Step(LOAD_B, b, '%s LOAD_B' % label, expect('LOAD_B'), out_bytes=7))
                 steps.append(Step(MATMUL, b'', '%s MATMUL' % label, expect('MATMUL'), out_bytes=9))
                 int8 = on_chip and shift is not None
                 mode = (2 if int8 else 0) | (1 if (on_chip and relu) else 0)
                 steps.append(Step(READ, bytes([mode, (shift or 0) if int8 else 0]), '%s READ' % label, store(i0, j0, int8),
-                                  out_bytes=5 + (64 if int8 else 256)))
+                                  out_bytes=5 + (T * T if int8 else 4 * T * T)))
 
     def result():
         if problems:
@@ -207,7 +213,7 @@ def plan_matmul(A, B, relu=False, shift=None, kmax=256, label='matmul'):
 class SerialLink:
     """A serial port, set up by hand (termios), so nothing needs installing. Linux and Mac."""
 
-    def __init__(self, port, baud=115200):
+    def __init__(self, port, baud=BAUD):
         import termios
         self.port, self.baud = port, baud
         self.fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
@@ -220,10 +226,16 @@ class SerialLink:
             cflag &= ~(termios.CSIZE | termios.PARENB | termios.CSTOPB | getattr(termios, 'CRTSCTS', 0))
             cflag |= termios.CS8 | termios.CREAD | termios.CLOCAL
             speed = getattr(termios, 'B%d' % baud, None)
-            if speed is None:
+            mac_speed = speed is None and sys.platform == 'darwin'   # a Mac has no B1000000: it's set after, below
+            if speed is None and not mac_speed:
                 raise BoardError('this computer\'s serial ports can\'t do %d baud' % baud)
             cc[termios.VMIN], cc[termios.VTIME] = 0, 0
-            termios.tcsetattr(self.fd, termios.TCSANOW, [iflag, oflag, cflag, lflag, speed, speed, cc])
+            base = termios.B38400 if mac_speed else speed
+            termios.tcsetattr(self.fd, termios.TCSANOW, [iflag, oflag, cflag, lflag, base, base, cc])
+            if mac_speed:
+                import array
+                import fcntl
+                fcntl.ioctl(self.fd, 0x80045402, array.array('i', [baud]), 1)   # IOSSIOSPEED: any speed the chip can do
             termios.tcflush(self.fd, termios.TCIOFLUSH)
         except Exception:
             os.close(self.fd)
@@ -265,12 +277,12 @@ class FakeLink:
     """A pretend board: Hyperion's commands worked out in Python, so you can try this program before the
     real board arrives (--fake). It answers exactly what verilog/hyperion_tpu.v answers."""
 
-    def __init__(self, kmax=256, mhz=27):
-        self.port, self.baud, self.kmax, self.mhz = 'a pretend board (--fake)', 115200, kmax, mhz
+    def __init__(self, kmax=256, mhz=MHZ, n=TILE):
+        self.port, self.baud, self.kmax, self.mhz, self.n = 'a pretend board (--fake)', BAUD, kmax, mhz, n
         self.inbox, self.outbox = bytearray(), bytearray()
         self.a = self.b = None
         self.mode = self.shift = 0
-        self.C = [0] * 64
+        self.C = [0] * (n * n)
         self.n_mm = self.macs = self.last = self.errors = 0
         self.leds = 0
 
@@ -299,7 +311,8 @@ class FakeLink:
             return b'\x5A' + body + bytes([xor(body)])
         n = len(p)
         sizes = {PING: n == 0, MATMUL: n == 0, STATS: n == 0, READ: n == 2, LEDS: n == 1,
-                 LOAD_A: 0 < n <= 8 * self.kmax and n % 8 == 0, LOAD_B: 0 < n <= 8 * self.kmax and n % 8 == 0,
+                 LOAD_A: 0 < n <= self.n * self.kmax and n % self.n == 0,
+                 LOAD_B: 0 < n <= self.n * self.kmax and n % self.n == 0,
                  ECHO: 0 < n <= 64}
         if cmd not in sizes:
             return say(E_COMMAND)
@@ -312,22 +325,24 @@ class FakeLink:
                 self.b = None
             return say(E_CHECK)
         if cmd == PING:
-            return say(OK, b'HYP2' + bytes([2, 8, self.kmax & 255, self.kmax >> 8, self.mhz]))
+            return say(OK, b'HYP2' + bytes([2, self.n, self.kmax & 255, self.kmax >> 8, self.mhz]))
         if cmd in (LOAD_A, LOAD_B):
-            rows = [[s8(x) for x in p[k * 8:k * 8 + 8]] for k in range(n // 8)]
+            T = self.n
+            rows = [[s8(x) for x in p[k * T:k * T + T]] for k in range(n // T)]
             if cmd == LOAD_A:
                 self.a = rows
             else:
                 self.b = rows
-            return say(OK, bytes([(n // 8) & 255, (n // 8) >> 8]))
+            return say(OK, bytes([(n // self.n) & 255, (n // self.n) >> 8]))
         if cmd == MATMUL:
             if not self.a or not self.b or len(self.a) != len(self.b):
                 return say(E_SHAPE)
             K = len(self.a)
-            self.C = [sum(self.a[k][i] * self.b[k][j] for k in range(K)) for i in range(8) for j in range(8)]
-            self.last = K + 2 * 8 + 6
+            T = self.n
+            self.C = [sum(self.a[k][i] * self.b[k][j] for k in range(K)) for i in range(T) for j in range(T)]
+            self.last = K + 2 * T + 7
             self.n_mm += 1
-            self.macs += 64 * K
+            self.macs += T * T * K
             return say(OK, self.last.to_bytes(4, 'little'))
         if cmd == READ:
             relu, int8, shift = p[0] & 1, p[0] & 2, p[1] & 31
@@ -376,7 +391,7 @@ def read_answer(link, timeout=2.0):
 def find_ports():
     pats = ['/dev/ttyUSB*', '/dev/ttyACM*', '/dev/cu.usbserial*', '/dev/cu.usbmodem*']
     ports = sorted({p for pat in pats for p in glob.glob(pat)})
-    # the Tang Nano 20K shows up as two ports, and the serial one is usually the second
+    # an Arty shows up as two ports (the serial one is the second); a ULX3S as one
     return sorted(ports, key=lambda p: (not p.endswith('1'), p))
 
 
@@ -389,31 +404,32 @@ class Hyperion:
         self.wire_seconds = 0.0
 
     @classmethod
-    def open(cls, port=None, baud=115200, fake=False):
+    def open(cls, port=None, baud=None, fake=False):
         if fake:
             h = cls(FakeLink())
             h.ping()
             return h
         tried = []
         for p in ([port] if port else find_ports()):
-            try:
-                link = SerialLink(p, baud)
-            except (OSError, BoardError) as e:
-                tried.append('%s (%s)' % (p, e))
-                continue
-            h = cls(link, timeout=1.0)
-            try:
-                link.flush()
-                h.ping()
-                h.timeout = 2.0 + 300000.0 / baud
-                return h
-            except BoardError as e:
-                tried.append('%s (%s)' % (p, e))
-                link.close()
+            for b in ([baud] if baud else [BAUD, 1_000_000]):
+                try:
+                    link = SerialLink(p, b)
+                except (OSError, BoardError) as e:
+                    tried.append('%s at %d (%s)' % (p, b, e))
+                    break
+                h = cls(link, timeout=1.0)
+                try:
+                    link.flush()
+                    h.ping()
+                    h.timeout = 2.0 + 300000.0 / b
+                    return h
+                except BoardError as e:
+                    tried.append('%s at %d (%s)' % (p, b, e))
+                    link.close()
         if not tried:
             raise BoardError('no serial ports found. Is the board plugged in, with a USB cable that carries data?')
         raise BoardError('Hyperion didn\'t answer on: ' + ', '.join(tried) +
-                         '. Is the bitstream loaded? (openFPGALoader -b tangnano20k hyperion_tangnano20k.fs)')
+                         '. Is the bitstream loaded? (openFPGALoader -b arty_a7_100t hyperion_arty_a7.bit)')
 
     def run(self, steps):
         """Each step in turn: send it, wait for its answer, hand the answer over."""
@@ -443,7 +459,8 @@ class Hyperion:
         return self.info
 
     def matmul(self, A, B, relu=False, shift=None):
-        steps, result = plan_matmul(A, B, relu, shift, (self.info or self.ping())['kmax'])
+        info = self.info or self.ping()
+        steps, result = plan_matmul(A, B, relu, shift, info['kmax'], tile=info['n'])
         self.run(steps)
         return result()
 
@@ -496,12 +513,14 @@ def answer_is(check, what, status=OK, test=None):
     return got
 
 
-def ping_test(kmax=None, mhz=27):
+def ping_test(kmax=None, mhz=MHZ, tile=None):
+    T = tile or TILE
+
     def test(p):
         if len(p) != 9 or p[:4] != b'HYP2':
             return 'it said %r, not HYP2' % p[:4]
-        if p[5] != TILE:
-            return 'a %d×%d tile, not 8×8' % (p[5], p[5])
+        if p[5] != T:
+            return 'a %d×%d tile, not %d×%d' % (p[5], p[5], T, T)
         if kmax is not None and (p[6] | (p[7] << 8)) != kmax:
             return 'K up to %d, not %d' % (p[6] | (p[7] << 8), kmax)
         if p[8] != mhz:
@@ -510,9 +529,9 @@ def ping_test(kmax=None, mhz=27):
     return test
 
 
-def matmul_steps(check, A, B, relu, shift, kmax, what):
+def matmul_steps(check, A, B, relu, shift, kmax, what, tile=None):
     """The steps for one product, and a last check that every number is right."""
-    steps, result = plan_matmul(A, B, relu, shift, kmax, what)
+    steps, result = plan_matmul(A, B, relu, shift, kmax, what, tile)
     want = ref_matmul(A, B, relu, shift)
     M, K, N = len(A), len(A[0]), len(B[0])
     kind = ('int8, shift %d' % shift if shift is not None else 'int32') + (', ReLU' if relu else '')
@@ -535,29 +554,30 @@ def matmul_steps(check, A, B, relu, shift, kmax, what):
     return steps
 
 
-def selftest_steps(check, rng, kmax=256, mhz=27, big=True):
+def selftest_steps(check, rng, kmax=256, mhz=MHZ, big=True, tile=None):
     """The steps of the self-test: what a careful host would check on a new board."""
-    steps = [Step(PING, then=answer_is(check, 'PING: it says HYP2, 8×8 tile', test=ping_test(kmax, mhz)), out_bytes=14)]
+    T = tile or TILE
+    steps = [Step(PING, then=answer_is(check, 'PING: it says HYP2, %d×%d tile' % (T, T), test=ping_test(kmax, mhz, T)), out_bytes=14)]
     data = bytes(rng.randrange(256) for _ in range(64))
     steps.append(Step(ECHO, data, then=answer_is(check, 'ECHO: 64 bytes there and back',
                                                      test=lambda p: '' if p == data else 'they came back different'), out_bytes=69))
     for K in ([1, 8, 37] + ([kmax] if big else [])):
-        A, B = rand_matrix(TILE, K, rng), rand_matrix(K, TILE, rng)
-        steps += matmul_steps(check, A, B, False, None, kmax, 'C = A × B, K = %d' % K)
-    A, B = rand_matrix(TILE, 16, rng), rand_matrix(16, TILE, rng)
-    steps += matmul_steps(check, A, B, True, 7, kmax, 'ReLU + int8')
-    A, B = rand_matrix(20, 24, rng), rand_matrix(24, 12, rng)
-    steps += matmul_steps(check, A, B, False, None, kmax, 'tiled')
+        A, B = rand_matrix(T, K, rng), rand_matrix(K, T, rng)
+        steps += matmul_steps(check, A, B, False, None, kmax, 'C = A × B, K = %d' % K, T)
+    A, B = rand_matrix(T, 16, rng), rand_matrix(16, T, rng)
+    steps += matmul_steps(check, A, B, True, 7, kmax, 'ReLU + int8', T)
+    A, B = rand_matrix(T + 12, 24, rng), rand_matrix(24, T + 4, rng)
+    steps += matmul_steps(check, A, B, False, None, kmax, 'tiled', T)
     # mistakes a host can make: the board must say what's wrong, and carry on
     bad = bytearray(frame(ECHO, b'\x11\x22'))
     bad[-1] ^= 0xFF
     steps.append(Step(ECHO, raw=bad, label='a wrong check byte', then=answer_is(check, 'a wrong check byte → E1', E_CHECK), out_bytes=5))
     steps.append(Step(0x77, label='a command it doesn\'t know', then=answer_is(check, 'an unknown command → E2', E_COMMAND), out_bytes=5))
     steps.append(Step(LOAD_A, b'\x01\x02\x03', then=answer_is(check, 'LOAD_A with 3 bytes → E3', E_LENGTH), out_bytes=5))
-    steps.append(Step(LOAD_A, bytes(8 * 4), then=answer_is(check, 'LOAD_A, K = 4', test=lambda p: '' if p == b'\x04\x00' else 'K is %r' % p), out_bytes=7))
-    steps.append(Step(LOAD_B, bytes(8 * 5), then=answer_is(check, 'LOAD_B, K = 5', test=lambda p: '' if p == b'\x05\x00' else 'K is %r' % p), out_bytes=7))
+    steps.append(Step(LOAD_A, bytes(T * 4), then=answer_is(check, 'LOAD_A, K = 4', test=lambda p: '' if p == b'\x04\x00' else 'K is %r' % p), out_bytes=7))
+    steps.append(Step(LOAD_B, bytes(T * 5), then=answer_is(check, 'LOAD_B, K = 5', test=lambda p: '' if p == b'\x05\x00' else 'K is %r' % p), out_bytes=7))
     steps.append(Step(MATMUL, then=answer_is(check, 'A and B that don\'t fit → E4', E_SHAPE), out_bytes=5))
-    steps.append(Step(PING, then=answer_is(check, 'PING again: fine after all that', test=ping_test(kmax, mhz)), out_bytes=14))
+    steps.append(Step(PING, then=answer_is(check, 'PING again: fine after all that', test=ping_test(kmax, mhz, T)), out_bytes=14))
     return steps
 
 
@@ -589,7 +609,7 @@ def main(argv):
     ap.add_argument('what', nargs='?', default='ping', choices=['ping', 'test', 'matmul', 'net', 'bench', 'stats', 'leds'])
     ap.add_argument('args', nargs='*')
     ap.add_argument('--port', help='the serial port, like /dev/ttyUSB1 (it looks by itself if you leave it out)')
-    ap.add_argument('--baud', type=int, default=115200)
+    ap.add_argument('--baud', type=int, default=None)
     ap.add_argument('--seed', type=int, default=None)
     ap.add_argument('--fake', action='store_true', help='no board yet? a pretend one, worked out in Python')
     a = ap.parse_args(argv)
@@ -606,7 +626,7 @@ def main(argv):
         if a.what == 'test':
             check = Checks()
             before = h.stats()
-            h.run(selftest_steps(check, rng, info['kmax'], info['mhz']))
+            h.run(selftest_steps(check, rng, info['kmax'], info['mhz'], tile=info['n']))
             after = h.stats()
             check(after['link_errors'] == before['link_errors'], 'no bytes lost or garbled on the wire (%d link errors)' % (
                 after['link_errors'] - before['link_errors']))
@@ -666,14 +686,15 @@ def net_demo(h, rng):
 def bench(h, rng):
     info = h.info
     K = info['kmax']
-    A, B = rand_matrix(TILE, K, rng), rand_matrix(K, TILE, rng)
+    T = info['n']
+    A, B = rand_matrix(T, K, rng), rand_matrix(K, T, rng)
     t0 = time.time()
     h.wire_seconds = 0
     h.matmul(A, B)
     took = time.time() - t0
     clocks = h.stats()['last_clocks']
-    macs = TILE * TILE * K
-    print('one 8×%d × %d×8 product (%s multiply-adds):' % (K, K, format(macs, ',')))
+    macs = T * T * K
+    print('one %d×%d × %d×%d product (%s multiply-adds):' % (T, K, K, T, format(macs, ',')))
     print('  the tile:  %d clocks = %.1f µs at %d MHz → %.2f billion multiply-adds a second' % (
         clocks, clocks / info['mhz'], info['mhz'], macs * info['mhz'] / clocks / 1000.0))
     print('  the wire:  %.3f s for the whole thing (the numbers go over a %d-baud serial line)' % (took, h.link.baud))

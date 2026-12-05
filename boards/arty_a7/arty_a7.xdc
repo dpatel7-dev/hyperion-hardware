@@ -1,5 +1,5 @@
-## Hyperion on the Arty A7-35T: which FPGA pin each wire goes to.
-## Pins from Digilent's Arty-A7-35-Master.xdc.
+## Hyperion on the Arty A7-100T: which FPGA pin each wire goes to.
+## Pins from Digilent's Arty-A7-35-Master.xdc (the 100T has the same pins).
 
 ## 100 MHz clock
 set_property -dict { PACKAGE_PIN E3  IOSTANDARD LVCMOS33 } [get_ports { CLK100MHZ }];

@@ -3,8 +3,8 @@
 //
 // Everything a real board needs around the chip:
 //
-//   USB chip ──wire──▶ UART RX ──▶ FIFO (512) ──▶ Hyperion TPU
-//   USB chip ◀─wire─── UART TX ◀───────────────── (8×8 tile)
+//   USB chip ──wire──▶ UART RX ──▶ FIFO (2 KB) ─▶ Hyperion TPU
+//   USB chip ◀─wire─── UART TX ◀───────────────── (N×N tile)
 //
 //   • reset: for a moment after power-up, and while the
 //     reset button is held (the button "bounces", so it
@@ -27,10 +27,12 @@
 // ═════════════════════════════════════════════════════
 
 module hyperion_board #(
-    parameter CLK_HZ     = 27_000_000,
-    parameter BAUD       = 115_200,
+    parameter N          = 16,           // the tile: N×N multiply-adds every clock (16×16 on the big boards)
+    parameter DSP_ROWS   = N,            // tile rows that use the chip's multiplier blocks (the rest use logic)
+    parameter CLK_HZ     = 100_000_000,
+    parameter BAUD       = 2_000_000,    // two million bits a second over the USB cable
     parameter KMAX       = 256,          // the longest K a matrix can have
-    parameter FIFO       = 512,          // bytes that can wait for the TPU
+    parameter FIFO       = 2048,         // bytes that can wait for the TPU
     parameter TIMEOUT_MS = 200,          // a command that stops halfway is given up after this long
     parameter DEBOUNCE   = CLK_HZ / 100, // clocks a button must be steady (10 ms)
     parameter STRETCH    = CLK_HZ / 10   // clocks an activity LED stays on (0.1 s), so you can see it
@@ -96,7 +98,7 @@ module hyperion_board #(
     wire        receiving, computing, sending;
     wire [15:0] errors;
     wire [7:0]  host_leds;
-    hyperion_tpu #(.N(8), .KMAX(KMAX), .CLK_MHZ(CLK_MHZ), .TIMEOUT(TIMEOUT)) tpu (
+    hyperion_tpu #(.N(N), .DSP_ROWS(DSP_ROWS), .KMAX(KMAX), .CLK_MHZ(CLK_MHZ), .TIMEOUT(TIMEOUT)) tpu (
         .clk(clk), .reset(reset),
         .in_byte(q_byte), .in_valid(q_valid), .in_ready(q_ready),
         .out_byte(tx_byte), .out_valid(tx_valid), .out_ready(tx_ready),
@@ -106,7 +108,7 @@ module hyperion_board #(
     // ── the lights ──
     reg [25:0] beat = 0;
     always @(posedge clk) beat <= beat + 1'b1;
-    wire alive = (beat[25:23] == 3'd0);          // on for 1/8 of the time, about every 2.5 s at 27 MHz
+    wire alive = (beat[25:23] == 3'd0);          // on for 1/8 of the time, every 2^26 clocks (0.67 s at 100 MHz)
 
     reg        was_computing = 0;
     reg [5:0]  matmuls = 0;
