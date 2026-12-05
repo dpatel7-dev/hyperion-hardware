@@ -7,32 +7,32 @@ The chip lives in the hyperion repo; this repo is the board around it, the tests
 real world, and the program your computer uses to talk to it.
 
 ```
- Raspberry Pi 5 or a Mac                 ULX3S 85F (Lattice ECP5-85F, 25 MHz crystal → PLL → 50 MHz)
- ───────────────────────                 ───────────────────────────────────────────────────────────
- host/hyperion_board.py ── USB ──▶ FT231X ──wire──▶ UART ─▶ FIFO ─▶ Hyperion TPU ──┐
-   "multiply these"           (USB to serial)    1 Mbaud   (2 KB)   16×16 tile     │
-   ◀─────────────────────────────────────────────────── UART ◀────────── answers ◀──┘
-                     8 LEDs: alive · receiving · computing · sending · error · lost · clock locked · button
+ Jetson Orin Nano (or a Pi, or a Mac)      Arty A7-100T (AMD Artix-7 XC7A100T, 100 MHz)
+ ────────────────────────────────────      ────────────────────────────────────────────
+ host/hyperion_board.py ── USB ──▶ FT2232 ──wire──▶ UART ─▶ FIFO ─▶ Hyperion TPU ──┐
+   "multiply these"          (USB to serial)    2 Mbaud   (2 KB)   16×16 tile     │
+   ◀────────────────────────────────────────────────── UART ◀────────── answers ◀──┘
+                                 LEDs: alive · receiving · computing · sending · error · lost
 ```
 
-The second board, an **Arty A7-100T**, runs the same design at 100 MHz (its bitstream comes from Vivado).
-The Tang Nano 20K is retired: `v1/` keeps the first version.
+The main board is the **Arty A7-100T** and its helper computer a **Jetson Orin Nano Super** (both on
+Amazon). The Arty's bitstream comes from AMD's Vivado. GitHub also places and routes Hyperion on a
+**ULX3S 85F** with the open tools on every push, as proof it fits a real chip. The Tang Nano 20K is
+retired: `v1/` keeps the first version.
 
 ## What it can do
 
-| | ULX3S 85F | Arty A7-100T |
-| --- | --- | --- |
-| The tile | 16×16 int8 multiply-add cells, 256 multiply-adds every clock | the same |
-| Clock | 50 MHz | 100 MHz |
-| Speed | **12.8 billion multiply-adds a second** (7× the Tang Nano) | **25.6 billion** |
-| Multipliers | 9 rows use the ECP5's 156 multiplier blocks, 7 rows build theirs from logic | 14 rows use DSP48 blocks, 2 from logic |
-| The wire | 1,000,000 baud (9× faster than before); bytes read 3 times each, noise thrown away | the same |
-| Waiting line | a 2 KB FIFO holds the next commands while Hyperion is busy | the same |
-
-Both: matrices of any size (the host cuts them into 16×16 tiles, K up to 256 per pass), 32-bit answers or
-int8 with ReLU and rounding on the board, and the commands PING, LOAD_A, LOAD_B, MATMUL, READ, STATS, LEDS
-and ECHO, each with a check byte. A wrong check byte, an unknown command, a wrong length or a command that
-stops halfway gets an answer that says which, and Hyperion carries on.
+| | |
+| --- | --- |
+| The tile | 16×16 int8 multiply-add cells, 256 multiply-adds every clock |
+| On the Arty | 100 MHz: **25.6 billion multiply-adds a second** (15× the Tang Nano) |
+| Multipliers | 14 rows use the Artix-7's DSP48 blocks, 2 rows build theirs from logic (on a ULX3S: 9 and 7) |
+| The wire | 2,000,000 baud (17× faster than before); bytes read 3 times each, noise thrown away |
+| Waiting line | a 2 KB FIFO holds the next commands while Hyperion is busy |
+| Matrices | any size: the host cuts them into 16×16 tiles, K up to 256 per pass |
+| Answers | 32-bit, or int8 with ReLU and rounding done on the board |
+| Commands | PING, LOAD_A, LOAD_B, MATMUL, READ, STATS, LEDS, ECHO, each with a check byte |
+| Mistakes | a wrong check byte, an unknown command, a wrong length, a command that stops halfway: it says which, and carries on |
 
 ## The tests
 
@@ -43,16 +43,15 @@ Nobody has to own the board to know it works:
   middle of a command (it bounces), a program that stops halfway, commands sent faster than Hyperion can
   answer, the LEDs watched the whole time, and the same test on the **gate-level netlist** yosys makes.
   The computer's side is the real host program, so the same code that talks to the board is tested.
-- **The board build** (`tools/board.py`): Hyperion synthesized, placed and routed for the real chip with
-  the real pins. It fits or it doesn't, it says the fastest clock it can take, and it makes the
-  **bitstream**, the file you load onto the board.
+- **The board check** (`tools/board.py`): Hyperion synthesized for the Arty's Artix-7 (how much of the
+  chip it needs), and placed and routed for a real ULX3S 85F with the open tools: it fits or it doesn't,
+  the fastest clock it can take, and a bitstream for that board.
 - **The parts**: the serial port against a messy wire, the FIFO with thousands of random bytes.
 - **The pretend board** (`host/hyperion_board.py test --fake`): the host program's self-test against
   Hyperion worked out in Python.
 
-GitHub runs all of it on every push. The Lab's **board check** runs it too
-([djp7.pythonanywhere.com/hyperion/lab](https://djp7.pythonanywhere.com/hyperion/lab)), with your changes
-to either repo in place.
+GitHub runs all of it on every push. The Lab's **board check** runs it too (all but the half-hour place
+and route), with your changes to either repo in place.
 
 ```bash
 git clone https://github.com/dpatel7-dev/hyperion-hardware
@@ -66,12 +65,12 @@ python3 host/hyperion_board.py test --fake                # the host program, no
 
 ## Putting it on the real board
 
-[docs/BOARDS.md](docs/BOARDS.md) has every step: what to buy, getting the bitstream from GitHub, loading
-it from the Raspberry Pi or the Mac, the Arty with Vivado, and the first things to try. The short version:
+[docs/BOARDS.md](docs/BOARDS.md) has every step: what to ask for on Amazon, setting up the Jetson, making
+the bitstream with Vivado, loading it, the first things to try, and when a workstation is worth it. The short version:
 
 ```bash
-sudo apt install openfpgaloader                          # on the Pi (a Mac: the OSS CAD Suite, see BOARDS.md)
-openFPGALoader -b ulx3s hyperion_ulx3s.bit               # from the Tests run's Artifacts
+sudo apt install openfpgaloader                          # on the Jetson
+openFPGALoader -b arty_a7_100t hyperion_arty_a7.bit      # the bitstream Vivado made
 python3 host/hyperion_board.py test                     # the self-test, on the real board
 python3 host/hyperion_board.py bench                    # how fast
 python3 host/hyperion_board.py net                      # a small neural network, layer by layer
@@ -86,8 +85,8 @@ hyperion-hardware/
 │   ├── hb_uart.v              the serial port (3 reads a bit, noise and frame errors caught)
 │   └── hb_fifo.v              the 2 KB waiting line (in a block RAM)
 ├── boards/
-│   ├── ulx3s/                 the ULX3S 85F top (with its PLL), its pins (ulx3s_v20.lpf), and a PLL stand-in for checks
-│   └── arty_a7/               the Arty A7-100T top and its pins (for Vivado)
+│   ├── arty_a7/               the Arty A7-100T top and its pins (for Vivado): the main board
+│   └── ulx3s/                 the ULX3S 85F top and its pins (ulx3s_v20.lpf): the open-tools check
 ├── sim/
 │   ├── board_tb.v             the virtual board: crystal, wire, buttons, LEDs, run from a script
 │   ├── board_sim_top.v        the board with its slow real-world times made short for simulation
