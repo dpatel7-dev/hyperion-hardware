@@ -163,7 +163,7 @@ def s_power(sc, check, rng, k):
     return after
 
 
-@scenario('matmul', 'a multiply, the way the Pi will send it (1,000,000 baud)', baud=1_000_000)
+@scenario('matmul', 'a multiply, the way the Pi will send it', baud=1_000_000)
 def s_matmul(sc, check, rng, k):
     A, B = rand_matrix(8, 16, rng), rand_matrix(16, 8, rng)
     sc.step(*matmul_steps(check, A, B, False, None, k['kmax'], 'C = A × B'))

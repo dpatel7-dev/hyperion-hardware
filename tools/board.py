@@ -310,6 +310,7 @@ def check(which='all', changed=None, out_dir=None, build_only=False, names=None,
            'labels': LABELS, 'started': time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(started)), 'parts': [],
            'core_commit': hw.first_line(['git', '-C', hw.need_core(), 'rev-parse', '--short', 'HEAD']),
            'hw_commit': hw.first_line(['git', '-C', HW, 'rev-parse', '--short', 'HEAD']),
+           'hw_commit_full': hw.first_line(['git', '-C', HW, 'rev-parse', 'HEAD']),     # the Lab saves a board change from here
            'changed': (changed or []) + (hw_changed or [])}
     if not have_tools():
         res['error'] = 'The board tools (yosys, nextpnr-himbaechel, gowin_pack) aren\'t installed here. GitHub installs them for the Lab.'
