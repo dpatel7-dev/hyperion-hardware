@@ -1,0 +1,6 @@
+# the hyperion repo, cloned here for the chip files (git clone https://github.com/dpatel7-dev/hyperion core)
+core/
+build/
+__pycache__/
+*.vvp
+*.vcd
