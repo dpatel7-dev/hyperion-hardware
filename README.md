@@ -7,25 +7,32 @@ The chip lives in the hyperion repo; this repo is the board around it, the tests
 real world, and the program your computer uses to talk to it.
 
 ```
- Raspberry Pi 5                          Sipeed Tang Nano 20K (Gowin GW2AR-18, 27 MHz)
- ──────────────                          ─────────────────────────────────────────────
- host/hyperion_board.py ── USB-C ──▶ BL616 ──wire──▶ UART ─▶ FIFO ─▶ Hyperion TPU ─┐
-   "multiply these"                     (USB to serial)        (512 B)   8×8 tile    │
-   ◀───────────────────────────────────────────────── UART ◀──────────── answers ◀──┘
-                                         6 LEDs: alive · receiving · computing · sending · error · lost
+ Raspberry Pi 5 or a Mac                 ULX3S 85F (Lattice ECP5-85F, 25 MHz crystal → PLL → 50 MHz)
+ ───────────────────────                 ───────────────────────────────────────────────────────────
+ host/hyperion_board.py ── USB ──▶ FT231X ──wire──▶ UART ─▶ FIFO ─▶ Hyperion TPU ──┐
+   "multiply these"           (USB to serial)    1 Mbaud   (2 KB)   16×16 tile     │
+   ◀─────────────────────────────────────────────────── UART ◀────────── answers ◀──┘
+                     8 LEDs: alive · receiving · computing · sending · error · lost · clock locked · button
 ```
+
+The second board, an **Arty A7-100T**, runs the same design at 100 MHz (its bitstream comes from Vivado).
+The Tang Nano 20K is retired: `v1/` keeps the first version.
 
 ## What it can do
 
-| | |
-| --- | --- |
-| The tile | 8×8 int8 multiply-add cells, 64 multiply-adds every clock |
-| At 27 MHz | **1.73 billion multiply-adds a second** |
-| Matrices | any size: the host cuts them into 8×8 tiles, K up to 256 per pass (longer K is added up in pieces) |
-| Answers | 32-bit, or int8 with ReLU and rounding done on the board |
-| Commands | PING, LOAD_A, LOAD_B, MATMUL, READ, STATS, LEDS, ECHO, each with a check byte |
-| Mistakes | a wrong check byte, an unknown command, a wrong length, matrices that don't fit, a command that stops halfway: it says which, and carries on |
-| The wire | 115,200 baud; bytes are read 3 times each, noise is thrown away, a 512-byte FIFO holds the next commands while Hyperion is busy |
+| | ULX3S 85F | Arty A7-100T |
+| --- | --- | --- |
+| The tile | 16×16 int8 multiply-add cells, 256 multiply-adds every clock | the same |
+| Clock | 50 MHz | 100 MHz |
+| Speed | **12.8 billion multiply-adds a second** (7× the Tang Nano) | **25.6 billion** |
+| Multipliers | 9 rows use the ECP5's 156 multiplier blocks, 7 rows build theirs from logic | 14 rows use DSP48 blocks, 2 from logic |
+| The wire | 1,000,000 baud (9× faster than before); bytes read 3 times each, noise thrown away | the same |
+| Waiting line | a 2 KB FIFO holds the next commands while Hyperion is busy | the same |
+
+Both: matrices of any size (the host cuts them into 16×16 tiles, K up to 256 per pass), 32-bit answers or
+int8 with ReLU and rounding on the board, and the commands PING, LOAD_A, LOAD_B, MATMUL, READ, STATS, LEDS
+and ECHO, each with a check byte. A wrong check byte, an unknown command, a wrong length or a command that
+stops halfway gets an answer that says which, and Hyperion carries on.
 
 ## The tests
 
@@ -60,11 +67,11 @@ python3 host/hyperion_board.py test --fake                # the host program, no
 ## Putting it on the real board
 
 [docs/BOARDS.md](docs/BOARDS.md) has every step: what to buy, getting the bitstream from GitHub, loading
-it from the Raspberry Pi, and the first things to try. The short version:
+it from the Raspberry Pi or the Mac, the Arty with Vivado, and the first things to try. The short version:
 
 ```bash
-sudo apt install openfpgaloader
-openFPGALoader -b tangnano20k hyperion_tangnano20k.fs   # from the Tests run's Artifacts
+sudo apt install openfpgaloader                          # on the Pi (a Mac: the OSS CAD Suite, see BOARDS.md)
+openFPGALoader -b ulx3s hyperion_ulx3s.bit               # from the Tests run's Artifacts
 python3 host/hyperion_board.py test                     # the self-test, on the real board
 python3 host/hyperion_board.py bench                    # how fast
 python3 host/hyperion_board.py net                      # a small neural network, layer by layer
@@ -77,10 +84,10 @@ hyperion-hardware/
 ├── rtl/
 │   ├── hyperion_board.v       the board: reset and buttons, UART, FIFO, the TPU, the LEDs
 │   ├── hb_uart.v              the serial port (3 reads a bit, noise and frame errors caught)
-│   └── hb_fifo.v              the 512-byte waiting line (in a block RAM)
+│   └── hb_fifo.v              the 2 KB waiting line (in a block RAM)
 ├── boards/
-│   ├── tangnano20k/           the Tang Nano 20K top and its pins (tangnano20k.cst)
-│   └── arty_a7/               the Arty A7-35T top and its pins (for Vivado)
+│   ├── ulx3s/                 the ULX3S 85F top (with its PLL), its pins (ulx3s_v20.lpf), and a PLL stand-in for checks
+│   └── arty_a7/               the Arty A7-100T top and its pins (for Vivado)
 ├── sim/
 │   ├── board_tb.v             the virtual board: crystal, wire, buttons, LEDs, run from a script
 │   ├── board_sim_top.v        the board with its slow real-world times made short for simulation

@@ -212,7 +212,7 @@ def plan_matmul(A, B, relu=False, shift=None, kmax=256, label='matmul', tile=Non
 class SerialLink:
     """A serial port, set up by hand (termios), so nothing needs installing. Linux and Mac."""
 
-    def __init__(self, port, baud=115200):
+    def __init__(self, port, baud=BAUD):
         import termios
         self.port, self.baud = port, baud
         self.fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
@@ -225,10 +225,16 @@ class SerialLink:
             cflag &= ~(termios.CSIZE | termios.PARENB | termios.CSTOPB | getattr(termios, 'CRTSCTS', 0))
             cflag |= termios.CS8 | termios.CREAD | termios.CLOCAL
             speed = getattr(termios, 'B%d' % baud, None)
-            if speed is None:
+            mac_speed = speed is None and sys.platform == 'darwin'   # a Mac has no B1000000: it's set after, below
+            if speed is None and not mac_speed:
                 raise BoardError('this computer\'s serial ports can\'t do %d baud' % baud)
             cc[termios.VMIN], cc[termios.VTIME] = 0, 0
-            termios.tcsetattr(self.fd, termios.TCSANOW, [iflag, oflag, cflag, lflag, speed, speed, cc])
+            base = termios.B38400 if mac_speed else speed
+            termios.tcsetattr(self.fd, termios.TCSANOW, [iflag, oflag, cflag, lflag, base, base, cc])
+            if mac_speed:
+                import array
+                import fcntl
+                fcntl.ioctl(self.fd, 0x80045402, array.array('i', [baud]), 1)   # IOSSIOSPEED: any speed the chip can do
             termios.tcflush(self.fd, termios.TCIOFLUSH)
         except Exception:
             os.close(self.fd)
@@ -384,7 +390,7 @@ def read_answer(link, timeout=2.0):
 def find_ports():
     pats = ['/dev/ttyUSB*', '/dev/ttyACM*', '/dev/cu.usbserial*', '/dev/cu.usbmodem*']
     ports = sorted({p for pat in pats for p in glob.glob(pat)})
-    # the Tang Nano 20K shows up as two ports, and the serial one is usually the second
+    # an Arty shows up as two ports (the serial one is the second); a ULX3S as one
     return sorted(ports, key=lambda p: (not p.endswith('1'), p))
 
 

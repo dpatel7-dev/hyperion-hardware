@@ -43,7 +43,7 @@ TESTS=(
 "# The board's parts"
 "Serial port (UART)            | rtl/hb_uart.v sim/uart_tb.v | Hyperion board UART working! | hb_uart_rx | synth"
 "FIFO                          | rtl/hb_fifo.v sim/fifo_tb.v | Hyperion board FIFO working! | hb_fifo | synth"
-"ULX3S 85F board (all of it)   | $BOARD boards/ulx3s/hyperion_ulx3s.v sim/ecp5_pll_stub.v | - | hyperion_ulx3s | elab"
+"ULX3S 85F board (all of it)   | $BOARD boards/ulx3s/ecp5_pll_stub.v boards/ulx3s/hyperion_ulx3s.v | - | hyperion_ulx3s | elab"
 "Arty A7-100T board (all of it) | $BOARD boards/arty_a7/hyperion_arty_a7.v | - | hyperion_arty_a7 | elab"
 
 "# v1: the first board build (the tiny LM demo)"
