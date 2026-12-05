@@ -3,7 +3,7 @@
 # boards stays in this repo.
 #
 # It gets the job from the website (your changes, to either repo), puts them in place, then at the
-# same time: builds Hyperion for a Tang Nano 20K, checks each part's fit, and runs the virtual board.
+# same time: builds Hyperion for a ULX3S 85F, checks each part's fit and the Arty A7-100T, and runs the virtual board.
 # It runs code someone pasted, so it gets no secrets: it hands its results (board.json) back to the
 # hyperion Lab workflow, whose "send" job signs them and sends them to the website.
 # While it works, it sends what it's doing to the Lab's terminal (with the job's log key).
@@ -42,7 +42,7 @@ permissions:
 jobs:
   board:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 50
     steps:
       - name: Check what the website sent
         env:
@@ -73,7 +73,7 @@ jobs:
         uses: YosysHQ/setup-oss-cad-suite@v4
         with:
           github-token: ${{ github.token }}
-      - name: Build it for a Tang Nano 20K, and run the virtual board
+      - name: Build it for a ULX3S 85F, and run the virtual board
         env:
           JOB: ${{ inputs.job }}
           SITE: ${{ inputs.site }}
@@ -88,7 +88,7 @@ jobs:
       - name: Keep the bitstream
         uses: actions/upload-artifact@v4
         with:
-          name: hyperion-tangnano20k-bitstream
-          path: ${{ runner.temp }}/build/hyperion_tangnano20k.fs
+          name: hyperion-ulx3s-bitstream
+          path: ${{ runner.temp }}/build/hyperion_ulx3s.bit
           retention-days: 30
           if-no-files-found: ignore

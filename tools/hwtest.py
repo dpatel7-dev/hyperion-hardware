@@ -141,10 +141,11 @@ class Result:
 SCENARIOS = []
 
 
-def scenario(name, title, baud=115200, kmax=256, host_ppm=0, clk_ppm=0, quick=True, gates=False):
+def scenario(name, title, baud=1_000_000, kmax=256, host_ppm=0, clk_ppm=0, quick=True, gates=False, n=16, dsp_rows=9):
+    """n is the tile (16×16, like the ULX3S and the Arty), dsp_rows how many of its rows use multiplier blocks."""
     def wrap(fn):
         SCENARIOS.append({'name': name, 'title': title, 'baud': baud, 'kmax': kmax, 'host_ppm': host_ppm,
-                          'clk_ppm': clk_ppm, 'quick': quick, 'gates': gates, 'build': fn})
+                          'clk_ppm': clk_ppm, 'quick': quick, 'gates': gates, 'n': n, 'dsp_rows': dsp_rows, 'build': fn})
         return fn
     return wrap
 
@@ -152,8 +153,8 @@ def scenario(name, title, baud=115200, kmax=256, host_ppm=0, clk_ppm=0, quick=Tr
 @scenario('power-on', 'power comes on, and the computer says hello')
 def s_power(sc, check, rng, k):
     sc.gap(150)
-    sc.step(Step(PING, then=answer_is(check, 'PING just after power-on: it says HYP2, 8×8, K up to %d, 27 MHz' % k['kmax'],
-                                       test=ping_test(k['kmax'])), out_bytes=14))
+    sc.step(Step(PING, then=answer_is(check, 'PING just after power-on: it says HYP2, %d×%d, K up to %d, 50 MHz' % (
+        k['n'], k['n'], k['kmax']), test=ping_test(k['kmax'], tile=k['n'])), out_bytes=14))
     sc.step(stats_step(check, matmuls=0, errors=0))
 
     def after(r):
@@ -163,12 +164,12 @@ def s_power(sc, check, rng, k):
     return after
 
 
-@scenario('matmul', 'a multiply, the way the Pi will send it', baud=1_000_000)
+@scenario('matmul', 'a multiply, the way the Pi will send it')
 def s_matmul(sc, check, rng, k):
-    A, B = rand_matrix(8, 16, rng), rand_matrix(16, 8, rng)
-    sc.step(*matmul_steps(check, A, B, False, None, k['kmax'], 'C = A × B'))
+    A, B = rand_matrix(k['n'], 16, rng), rand_matrix(16, k['n'], rng)
+    sc.step(*matmul_steps(check, A, B, False, None, k['kmax'], 'C = A × B', k['n']))
     sc.step(Step(READ, bytes([3, 7]), then=answer_is(check, 'the same answer read again, as int8 with ReLU', test=lambda p: (
-        '' if [s8(x) for x in p] == [post(c, True, 7) for row in ref_matmul(A, B) for c in row] else 'different numbers')), out_bytes=69))
+        '' if [s8(x) for x in p] == [post(c, True, 7) for row in ref_matmul(A, B) for c in row] else 'different numbers')), out_bytes=k['n'] ** 2 + 5))
     sc.step(stats_step(check, matmuls=1, errors=0))
 
     def after(r):
@@ -178,12 +179,12 @@ def s_matmul(sc, check, rng, k):
 
 
 def wire_scenario(sc, check, rng, k):
-    sc.step(Step(PING, then=answer_is(check, 'PING', test=ping_test(k['kmax'])), out_bytes=14))
+    sc.step(Step(PING, then=answer_is(check, 'PING', test=ping_test(k['kmax'], tile=k['n'])), out_bytes=14))
     data = bytes(rng.randrange(256) for _ in range(64))
     sc.step(Step(ECHO, data, then=answer_is(check, 'ECHO: 64 bytes back to back, there and back',
                                               test=lambda p: '' if p == data else 'they came back different'), out_bytes=69))
-    A, B = rand_matrix(8, 4, rng), rand_matrix(4, 8, rng)
-    sc.step(*matmul_steps(check, A, B, True, 6, k['kmax'], 'C = A × B'))
+    A, B = rand_matrix(k['n'], 4, rng), rand_matrix(4, k['n'], rng)
+    sc.step(*matmul_steps(check, A, B, True, 6, k['kmax'], 'C = A × B', k['n']))
     sc.step(stats_step(check, matmuls=1, errors=0, link_errors=0))
 
     def after(r):
@@ -203,11 +204,11 @@ def s_slow(sc, check, rng, k):
 
 @scenario('noise', 'noise on the wire: spikes between bytes, and while it\'s quiet')
 def s_noise(sc, check, rng, k):
-    sc.step(Step(PING, then=answer_is(check, 'PING', test=ping_test(k['kmax'])), out_bytes=14))
-    A, B = rand_matrix(8, 3, rng), rand_matrix(3, 8, rng)
-    sc.send(matmul_steps(check, A, B, False, None, k['kmax'], 'C = A × B, with a spike after every 5th byte'),
+    sc.step(Step(PING, then=answer_is(check, 'PING', test=ping_test(k['kmax'], tile=k['n'])), out_bytes=14))
+    A, B = rand_matrix(k['n'], 3, rng), rand_matrix(3, k['n'], rng)
+    sc.send(matmul_steps(check, A, B, False, None, k['kmax'], 'C = A × B, with a spike after every 5th byte', k['n']),
             noise_every=5, noise_ns=60)
-    for ns in (40, 500, 2000):
+    for ns in (40, 200, 400):                              # all shorter than half a bit (500 ns)
         sc.noise(ns)
         sc.gap(20)
     sc.step(stats_step(check, matmuls=1, errors=0, link_errors=0))
@@ -220,9 +221,9 @@ def s_noise(sc, check, rng, k):
 
 @scenario('reset', 'the reset button, pressed in the middle of a command (it bounces)')
 def s_reset(sc, check, rng, k):
-    sc.step(Step(PING, then=answer_is(check, 'PING', test=ping_test(k['kmax'])), out_bytes=14))
-    A, B = rand_matrix(8, 2, rng), rand_matrix(2, 8, rng)
-    sc.step(*matmul_steps(check, A, B, False, None, k['kmax'], 'a multiply before the reset'))
+    sc.step(Step(PING, then=answer_is(check, 'PING', test=ping_test(k['kmax'], tile=k['n'])), out_bytes=14))
+    A, B = rand_matrix(k['n'], 2, rng), rand_matrix(2, k['n'], rng)
+    sc.step(*matmul_steps(check, A, B, False, None, k['kmax'], 'a multiply before the reset', k['n']))
     half = frame(LOAD_A, bytes(rng.randrange(256) for _ in range(64)))[:30]
     sc.step(Step(LOAD_A, raw=half, label='half a LOAD_A', answer=False))
     sc.mark('reset pressed')
@@ -230,26 +231,26 @@ def s_reset(sc, check, rng, k):
     sc.op(6)
     sc.gap(200)
     sc.step(stats_step(check, matmuls=0, errors=0))
-    sc.step(Step(PING, then=answer_is(check, 'PING after the reset', test=ping_test(k['kmax'])), out_bytes=14))
-    A, B = rand_matrix(8, 5, rng), rand_matrix(5, 8, rng)
-    sc.step(*matmul_steps(check, A, B, False, None, k['kmax'], 'a multiply after the reset'))
+    sc.step(Step(PING, then=answer_is(check, 'PING after the reset', test=ping_test(k['kmax'], tile=k['n'])), out_bytes=14))
+    A, B = rand_matrix(k['n'], 5, rng), rand_matrix(5, k['n'], rng)
+    sc.step(*matmul_steps(check, A, B, False, None, k['kmax'], 'a multiply after the reset', k['n']))
 
     def after(r):
         check(not r.timeouts, 'every answer that should come, came')
     return after
 
 
-@scenario('stuck', 'a program that stops halfway through a command', baud=1_000_000)
+@scenario('stuck', 'a program that stops halfway through a command')
 def s_stuck(sc, check, rng, k):
     half = frame(LOAD_A, bytes(64))[:20]
     sc.step(Step(LOAD_A, raw=half, label='half a LOAD_A', then=answer_is(
         check, 'after 2 ms of nothing, Hyperion gives up on it: E5', E_TIMEOUT), out_bytes=5), timeout_us=6000)
-    sc.step(Step(PING, then=answer_is(check, 'PING: ready for the next command', test=ping_test(k['kmax'])), out_bytes=14))
+    sc.step(Step(PING, then=answer_is(check, 'PING: ready for the next command', test=ping_test(k['kmax'], tile=k['n'])), out_bytes=14))
     sc.step(Step(MATMUL, then=answer_is(check, 'the half-loaded A was thrown away: MATMUL → E4', E_SHAPE), out_bytes=5))
     sc.step(stats_step(check, matmuls=0, errors=2))
 
 
-@scenario('bad-frames', 'every mistake a computer can make, and junk on the wire', baud=1_000_000)
+@scenario('bad-frames', 'every mistake a computer can make, and junk on the wire')
 def s_bad(sc, check, rng, k):
     sc.step(Step(0, raw=b'\x00\xff\x13\x5a\x37', label='junk', answer=False))
     bad = bytearray(frame(ECHO, b'\x11\x22'))
@@ -258,19 +259,20 @@ def s_bad(sc, check, rng, k):
     sc.step(Step(0x77, then=answer_is(check, 'an unknown command → E2', E_COMMAND), out_bytes=5))
     sc.step(Step(LOAD_A, b'\x01\x02\x03', then=answer_is(check, 'LOAD_A with 3 bytes → E3', E_LENGTH), out_bytes=5))
     sc.step(Step(PING, b'\x00', then=answer_is(check, 'PING with a payload → E3', E_LENGTH), out_bytes=5))
-    sc.step(Step(LOAD_A, bytes(8 * 4), then=answer_is(check, 'LOAD_A, K = 4'), out_bytes=7),
-            Step(LOAD_B, bytes(8 * 5), then=answer_is(check, 'LOAD_B, K = 5'), out_bytes=7))
-    sc.step(Step(MATMUL, then=answer_is(check, 'A is 8×4, B is 5×8: MATMUL → E4', E_SHAPE), out_bytes=5))
-    sc.step(Step(PING, then=answer_is(check, 'PING: fine after all that', test=ping_test(k['kmax'])), out_bytes=14))
+    T = k['n']
+    sc.step(Step(LOAD_A, bytes(T * 4), then=answer_is(check, 'LOAD_A, K = 4'), out_bytes=7),
+            Step(LOAD_B, bytes(T * 5), then=answer_is(check, 'LOAD_B, K = 5'), out_bytes=7))
+    sc.step(Step(MATMUL, then=answer_is(check, 'A is %d×4, B is 5×%d: MATMUL → E4' % (T, T), E_SHAPE), out_bytes=5))
+    sc.step(Step(PING, then=answer_is(check, 'PING: fine after all that', test=ping_test(k['kmax'], tile=k['n'])), out_bytes=14))
     sc.step(stats_step(check, matmuls=0, errors=5))
 
 
-@scenario('pipelined', 'the next commands sent before the answers come back (the FIFO holds them)', baud=1_000_000)
+@scenario('pipelined', 'the next commands sent before the answers come back (the FIFO holds them)')
 def s_pipe(sc, check, rng, k):
     steps = []
     for K in (32, 32):
-        A, B = rand_matrix(8, K, rng), rand_matrix(K, 8, rng)
-        steps += matmul_steps(check, A, B, False, None, k['kmax'], 'C = A × B, K = %d, all sent at once' % K)
+        A, B = rand_matrix(k['n'], K, rng), rand_matrix(K, k['n'], rng)
+        steps += matmul_steps(check, A, B, False, None, k['kmax'], 'C = A × B, K = %d, all sent at once' % K, k['n'])
     steps.append(stats_step(check, matmuls=2, errors=0, link_errors=0))
     sc.send(steps, label='nine commands, one after another')
 
@@ -280,13 +282,13 @@ def s_pipe(sc, check, rng, k):
     return after
 
 
-@scenario('lights', 'the LEDs: the computer takes them over, then the user button', baud=1_000_000)
+@scenario('lights', 'the LEDs: the computer takes them over, then the user button')
 def s_lights(sc, check, rng, k):
     sc.step(Step(LEDS, b'\xaa', then=answer_is(check, 'LEDS 101010'), out_bytes=5))
     sc.step(Step(LEDS, b'\x00', then=answer_is(check, 'LEDS off: back to normal'), out_bytes=5))
     for i in range(3):
-        A, B = rand_matrix(8, 1, rng), rand_matrix(1, 8, rng)
-        sc.step(*matmul_steps(check, A, B, False, None, k['kmax'], 'multiply %d' % (i + 1)))
+        A, B = rand_matrix(k['n'], 1, rng), rand_matrix(1, k['n'], rng)
+        sc.step(*matmul_steps(check, A, B, False, None, k['kmax'], 'multiply %d' % (i + 1), k['n']))
     sc.mark('user button')
     sc.op(7, 400, 2)
     sc.mark('let go')
@@ -303,29 +305,30 @@ def s_lights(sc, check, rng, k):
     return after
 
 
-@scenario('biggest', 'the biggest multiply there is: K = 256, 16,384 multiply-adds', baud=1_000_000, quick=False)
+@scenario('biggest', 'the biggest multiply there is: 16×256 × 256×16, 65,536 multiply-adds', quick=False)
 def s_big(sc, check, rng, k):
     K = k['kmax']
-    A, B = rand_matrix(8, K, rng), rand_matrix(K, 8, rng)
-    sc.step(*matmul_steps(check, A, B, False, None, k['kmax'], 'C = A × B, K = %d' % K))
+    A, B = rand_matrix(k['n'], K, rng), rand_matrix(K, k['n'], rng)
+    sc.step(*matmul_steps(check, A, B, False, None, k['kmax'], 'C = A × B, K = %d' % K, k['n']))
     want = [post(c, True, 10) for row in ref_matmul(A, B) for c in row]
     sc.step(Step(READ, bytes([3, 10]), then=answer_is(check, 'read again: ReLU, shift 10, int8', test=lambda p: (
-        '' if [s8(x) for x in p] == want else '%d numbers different' % sum(1 for a, b in zip(p, want) if s8(a) != b))), out_bytes=69))
+        '' if [s8(x) for x in p] == want else '%d numbers different' % sum(1 for a, b in zip(p, want) if s8(a) != b))), out_bytes=k['n'] ** 2 + 5))
     sc.step(stats_step(check, matmuls=1, errors=0, link_errors=0))
 
 
-@scenario('tiled', 'a 16×40 × 40×16 product in 8×8 tiles, K in pieces (a board built with K up to 32)',
-          baud=1_000_000, kmax=32, quick=False)
+@scenario('tiled', 'a 20×40 × 40×20 product in 16×16 tiles, K in pieces (a board built with K up to 32)',
+          kmax=32, quick=False)
 def s_tiled(sc, check, rng, k):
-    A, B = rand_matrix(16, 40, rng), rand_matrix(40, 16, rng)
-    sc.step(*matmul_steps(check, A, B, True, 9, k['kmax'], 'C = A × B'))
+    A, B = rand_matrix(20, 40, rng), rand_matrix(40, 20, rng)
+    sc.step(*matmul_steps(check, A, B, True, 9, k['kmax'], 'C = A × B', k['n']))
 
 
-@scenario('gates', 'the gate-level netlist (what yosys made), not the Verilog', baud=1_000_000, kmax=16, quick=False, gates=True)
+@scenario('gates', 'the gate-level netlist (what yosys made), with a 4×4 tile so it\'s quick', kmax=16, quick=False, gates=True,
+          n=4, dsp_rows=2)
 def s_gates(sc, check, rng, k):
-    sc.step(Step(PING, then=answer_is(check, 'PING', test=ping_test(k['kmax'])), out_bytes=14))
-    A, B = rand_matrix(8, 4, rng), rand_matrix(4, 8, rng)
-    sc.step(*matmul_steps(check, A, B, True, 5, k['kmax'], 'C = A × B'))
+    sc.step(Step(PING, then=answer_is(check, 'PING', test=ping_test(k['kmax'], tile=k['n'])), out_bytes=14))
+    A, B = rand_matrix(k['n'], 4, rng), rand_matrix(4, k['n'], rng)
+    sc.step(*matmul_steps(check, A, B, True, 5, k['kmax'], 'C = A × B', k['n']))
     sc.step(stats_step(check, matmuls=1, errors=0, link_errors=0))
 
 
@@ -352,20 +355,22 @@ def board_files():
 
 def build(work, sc):
     """Compile the virtual board for this scenario's settings (once per kind of board)."""
-    key = (sc['baud'], sc['kmax'], sc['gates'])
+    key = (sc['baud'], sc['kmax'], sc['gates'], sc['n'], sc['dsp_rows'])
     with _lock:
         if key in _compiled:
             return _compiled[key]
         ev = threading.Event()
         _compiled[key] = ev
-    params = ['-Pboard_tb.BAUD=%d' % sc['baud'], '-Pboard_tb.KMAX=%d' % sc['kmax']]
-    out = os.path.join(work, 'board_%d_%d%s.vvp' % (sc['baud'], sc['kmax'], '_gates' if sc['gates'] else ''))
+    params = ['-Pboard_tb.BAUD=%d' % sc['baud'], '-Pboard_tb.KMAX=%d' % sc['kmax'],
+              '-Pboard_tb.N=%d' % sc['n'], '-Pboard_tb.DSP_ROWS=%d' % sc['dsp_rows']]
+    tag = '%d_%d_%dx%d' % (sc['baud'], sc['kmax'], sc['n'], sc['n'])
+    out = os.path.join(work, 'board_%s%s.vvp' % (tag, '_gates' if sc['gates'] else ''))
     files = [os.path.join(hw.HW, 'sim', 'board_tb.v')]
     if sc['gates']:
-        net = os.path.join(work, 'gates_%d_%d.v' % (sc['baud'], sc['kmax']))
-        script = ('read_verilog %s; chparam -set BAUD %d -set KMAX %d hyperion_tangnano20k_sim; '
-                  'synth -flatten -top hyperion_tangnano20k_sim; delete t:$scopeinfo; opt_clean; write_verilog -noattr %s') % (
-            ' '.join(board_files()), sc['baud'], sc['kmax'], net)
+        net = os.path.join(work, 'gates_%s.v' % tag)
+        script = ('read_verilog %s; chparam -set BAUD %d -set KMAX %d -set N %d -set DSP_ROWS %d hyperion_board_sim; '
+                  'synth -flatten -top hyperion_board_sim; delete t:$scopeinfo; opt_clean; write_verilog -noattr %s') % (
+            ' '.join(board_files()), sc['baud'], sc['kmax'], sc['n'], sc['dsp_rows'], net)
         code, text, _ = run_tool(['yosys', '-q', '-p', script], SIM_TIMEOUT)
         if code != 0:
             ev.result = (None, 'yosys couldn\'t make the netlist:\n' + text[-1500:])
@@ -388,7 +393,7 @@ def run_scenario(sc, work, keep=None):
     rng = random.Random(zlib.crc32(sc['name'].encode()))
     script = Script(sc['baud'])
     after = sc['build'](script, check, rng, sc)
-    res = {'name': sc['name'], 'title': sc['title'], 'baud': sc['baud'], 'kmax': sc['kmax'], 'gates': sc['gates'],
+    res = {'name': sc['name'], 'title': sc['title'], 'baud': sc['baud'], 'kmax': sc['kmax'], 'gates': sc['gates'], 'n': sc['n'],
            'host_ppm': sc['host_ppm'], 'clk_ppm': sc['clk_ppm'], 'ok': False}
     ev = build(work, sc)
     ev.wait()

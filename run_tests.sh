@@ -12,7 +12,7 @@
 # It looks in $HYPERION_CORE, ./core, then ../hyperion. To get it:
 #   git clone https://github.com/dpatel7-dev/hyperion core
 #
-# The real board build (yosys + nextpnr + gowin_pack) is tools/board.py: GitHub runs it on every push.
+# The real board build (yosys + nextpnr-ecp5 + ecppack, for the ULX3S) is tools/board.py: GitHub runs it on every push.
 #
 # HOW TO ADD A TEST: one line in TESTS below.
 #   "Name | files (testbench last) | text printed when it passes | top module | how to synthesize"
@@ -43,8 +43,8 @@ TESTS=(
 "# The board's parts"
 "Serial port (UART)            | rtl/hb_uart.v sim/uart_tb.v | Hyperion board UART working! | hb_uart_rx | synth"
 "FIFO                          | rtl/hb_fifo.v sim/fifo_tb.v | Hyperion board FIFO working! | hb_fifo | synth"
-"Tang Nano 20K board (all of it) | $BOARD boards/tangnano20k/hyperion_tangnano20k.v | - | hyperion_tangnano20k | elab"
-"Arty A7-35T board (all of it) | $BOARD boards/arty_a7/hyperion_arty_a7.v | - | hyperion_arty_a7 | elab"
+"ULX3S 85F board (all of it)   | $BOARD boards/ulx3s/hyperion_ulx3s.v sim/ecp5_pll_stub.v | - | hyperion_ulx3s | elab"
+"Arty A7-100T board (all of it) | $BOARD boards/arty_a7/hyperion_arty_a7.v | - | hyperion_arty_a7 | elab"
 
 "# v1: the first board build (the tiny LM demo)"
 "v1 UART                       | v1/uart.v v1/sim/uart_test.v | UART loopback works | uart | synth"
