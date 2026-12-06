@@ -7,16 +7,16 @@ The chip lives in the hyperion repo; this repo is the board around it, the tests
 real world, and the program your computer uses to talk to it.
 
 ```
- Jetson Orin Nano (or a Pi, or a Mac)      Arty A7-100T (AMD Artix-7 XC7A100T, 100 MHz)
- ────────────────────────────────────      ────────────────────────────────────────────
+ a mini PC (or a Jetson, or a Mac)         Arty A7-100T (AMD Artix-7 XC7A100T, 100 MHz)
+ ─────────────────────────────────          ────────────────────────────────────────────
  host/hyperion_board.py ── USB ──▶ FT2232 ──wire──▶ UART ─▶ FIFO ─▶ Hyperion TPU ──┐
    "multiply these"          (USB to serial)    2 Mbaud   (2 KB)   16×16 tile     │
    ◀────────────────────────────────────────────────── UART ◀────────── answers ◀──┘
                                  LEDs: alive · receiving · computing · sending · error · lost
 ```
 
-The main board is the **Arty A7-100T** and its helper computer a **Jetson Orin Nano Super** (both on
-Amazon). The Arty's bitstream comes from AMD's Vivado. GitHub also places and routes Hyperion on a
+The main board is the **Arty A7-100T**. A **mini PC** (Intel or AMD, Windows) makes its bitstream with
+AMD's Vivado, loads it and talks to it; a **Jetson Orin Nano Super** can load it and talk to it too. GitHub also places and routes Hyperion on a
 **ULX3S 85F** with the open tools on every push, as proof it fits a real chip. The Tang Nano 20K is
 retired: `v1/` keeps the first version.
 
@@ -65,8 +65,9 @@ python3 host/hyperion_board.py test --fake                # the host program, no
 
 ## Putting it on the real board
 
-[docs/BOARDS.md](docs/BOARDS.md) has every step: what to ask for on Amazon, setting up the Jetson, making
-the bitstream with Vivado, loading it, the first things to try, and when a workstation is worth it. The short version:
+[docs/BOARDS.md](docs/BOARDS.md) has every step: what to get, setting up the mini PC and the Jetson,
+making the bitstream with Vivado, loading it, the first things to try, and when a bigger computer is worth it.
+The short version, from the Jetson (on the mini PC, Vivado's Hardware Manager loads it, and it's `py` instead of `python3`):
 
 ```bash
 sudo apt install openfpgaloader                          # on the Jetson
