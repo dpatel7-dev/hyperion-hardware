@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-Talk to Hyperion on a real board: an Arty A7-100T (or a ULX3S 85F) plugged into a Jetson, a Raspberry Pi or a Mac.
+Talk to Hyperion on a real board: an Arty A7-100T (or a ULX3S 85F) plugged into a Jetson, a Windows or
+Linux PC, or a Mac. On Windows, use  py  instead of  python3  in the lines below.
 
     python3 host/hyperion_board.py ping                # is it there? what is it?
     python3 host/hyperion_board.py test                # the self-test: every command, checked against Python
@@ -10,14 +11,15 @@ Talk to Hyperion on a real board: an Arty A7-100T (or a ULX3S 85F) plugged into 
     python3 host/hyperion_board.py stats               # what it has done, and what went wrong
     python3 host/hyperion_board.py leds 101010         # take the LEDs over (leds off gives them back)
 
-        --port /dev/ttyUSB1   which serial port (without it, it tries each one until Hyperion answers)
+        --port /dev/ttyUSB1   which serial port, like COM4 on Windows (without it, it tries each one until Hyperion answers)
         --baud 2000000        the board's speed (the Arty's bitstream: 2,000,000 bits a second; the ULX3S's: 1,000,000).
                               Without it, it tries 2,000,000 and then 1,000,000.
 
 The size of the tile (16×16 on the big boards) comes from the board itself: its PING says it.
 
 The same code runs the virtual board (tools/hwtest.py): the commands, the tiling and the checks are
-all in here, and only the wire is different. Python's standard library only: nothing to install.
+all in here, and only the wire is different. Python's standard library only: nothing to install, except on
+Windows, which needs pyserial once:  py -m pip install pyserial
 
 How Hyperion is spoken to (verilog/hyperion_tpu.v in the hyperion repo has the whole list):
     command:  A5  command  length (2 bytes, low first)  payload  check
@@ -273,6 +275,50 @@ class SerialLink:
         os.close(self.fd)
 
 
+WINDOWS = os.name == 'nt'   # Windows has no termios: its serial ports go through pyserial
+PYSERIAL = 'on Windows, the host program needs pyserial: run  py -m pip install pyserial  once, then try again'
+
+
+class PySerialLink:
+    """A serial port through pyserial, for Windows (which has no termios)."""
+
+    def __init__(self, port, baud=BAUD):
+        try:
+            import serial
+        except ImportError:
+            raise BoardError(PYSERIAL)
+        self.port, self.baud = port, baud
+        try:
+            self.s = serial.serial_for_url(port, baud, timeout=0.05, write_timeout=2.0)
+        except (serial.SerialException, ValueError) as e:
+            raise OSError(str(e))
+
+    def write(self, data):
+        self.s.write(bytes(data))
+        self.s.flush()
+
+    def read(self, n, timeout):
+        out, end = bytearray(), time.time() + timeout
+        while len(out) < n:
+            left = end - time.time()
+            if left <= 0:
+                break
+            self.s.timeout = min(left, 0.05)
+            out += self.s.read(n - len(out))
+        return bytes(out)
+
+    def flush(self):
+        while self.read(4096, 0.05):
+            pass
+
+    def close(self):
+        self.s.close()
+
+
+def open_link(port, baud):
+    return PySerialLink(port, baud) if WINDOWS else SerialLink(port, baud)
+
+
 class FakeLink:
     """A pretend board: Hyperion's commands worked out in Python, so you can try this program before the
     real board arrives (--fake). It answers exactly what verilog/hyperion_tpu.v answers."""
@@ -389,6 +435,14 @@ def read_answer(link, timeout=2.0):
 
 
 def find_ports():
+    if WINDOWS:
+        try:
+            from serial.tools import list_ports
+        except ImportError:
+            raise BoardError(PYSERIAL)
+        # the Arty's FTDI chip first; Windows numbers its ports COM3, COM4 ...
+        found = list_ports.comports()
+        return [p.device for p in sorted(found, key=lambda p: ('FTDI' not in (p.manufacturer or ''), p.device))]
     pats = ['/dev/ttyUSB*', '/dev/ttyACM*', '/dev/cu.usbserial*', '/dev/cu.usbmodem*']
     ports = sorted({p for pat in pats for p in glob.glob(pat)})
     # an Arty shows up as two ports (the serial one is the second); a ULX3S as one
@@ -413,7 +467,7 @@ class Hyperion:
         for p in ([port] if port else find_ports()):
             for b in ([baud] if baud else [BAUD, 1_000_000]):
                 try:
-                    link = SerialLink(p, b)
+                    link = open_link(p, b)
                 except (OSError, BoardError) as e:
                     tried.append('%s at %d (%s)' % (p, b, e))
                     break
@@ -429,7 +483,7 @@ class Hyperion:
         if not tried:
             raise BoardError('no serial ports found. Is the board plugged in, with a USB cable that carries data?')
         raise BoardError('Hyperion didn\'t answer on: ' + ', '.join(tried) +
-                         '. Is the bitstream loaded? (openFPGALoader -b arty_a7_100t hyperion_arty_a7.bit)')
+                         '. Is the bitstream loaded? (openFPGALoader -b arty_a7_100t hyperion_arty_a7.bit, or Vivado\'s Hardware Manager)')
 
     def run(self, steps):
         """Each step in turn: send it, wait for its answer, hand the answer over."""
@@ -608,7 +662,7 @@ def main(argv):
     ap = argparse.ArgumentParser(description='Talk to Hyperion on a real board.')
     ap.add_argument('what', nargs='?', default='ping', choices=['ping', 'test', 'matmul', 'net', 'bench', 'stats', 'leds'])
     ap.add_argument('args', nargs='*')
-    ap.add_argument('--port', help='the serial port, like /dev/ttyUSB1 (it looks by itself if you leave it out)')
+    ap.add_argument('--port', help='the serial port, like /dev/ttyUSB1 or COM4 (it looks by itself if you leave it out)')
     ap.add_argument('--baud', type=int, default=None)
     ap.add_argument('--seed', type=int, default=None)
     ap.add_argument('--fake', action='store_true', help='no board yet? a pretend one, worked out in Python')
