@@ -164,7 +164,7 @@ def s_power(sc, check, rng, k):
     return after
 
 
-@scenario('matmul', 'a multiply, the way the Pi will send it')
+@scenario('matmul', 'a multiply, the way the Jetson will send it')
 def s_matmul(sc, check, rng, k):
     A, B = rand_matrix(k['n'], 16, rng), rand_matrix(16, k['n'], rng)
     sc.step(*matmul_steps(check, A, B, False, None, k['kmax'], 'C = A × B', k['n']))
