@@ -77,6 +77,33 @@ python3 host/hyperion_board.py bench                    # how fast
 python3 host/hyperion_board.py net                      # a small neural network, layer by layer
 ```
 
+## Hyperion as the specialiser
+
+The models learn the general part on rented GPUs (hyperion-model-training). Then they come home, and Hyperion does
+the rest: it carries on training them on **your** data, with every multiply done on the board. Your home, your town,
+your market and your marks never leave your desk.
+
+1. Get a line's trained models into each model's folder (the model repos sit next to this one;
+   `bash setup.sh` in hyperion-model-training gets them):
+
+       python3 host/specialise.py fetch --line nyx
+
+   It asks for a Hugging Face "Read" token once and doesn't keep it.
+
+2. Specialise one model (or all of them, one after another):
+
+       python3 host/specialise.py hermes --skill home --like my-home.json     # your home (Hermes's examples/ show how)
+       python3 host/specialise.py orion --places my-stops.csv --vans 3       # your town
+       python3 host/specialise.py kepler --market my-prices.csv              # your market (date,close)
+       python3 host/specialise.py phaethon                                   # your /good and /bad marks
+
+   Each shows how the model does on your own worlds before and after.
+
+3. `python3 host/specialise.py status` shows what's here, and what's been specialised.
+
+No board yet? Add `--backend fake` (the pretend board: the same commands, slower), or `--backend numpy` (Hyperion's
+exact maths on this computer). The answers are the same, bit for bit.
+
 ## What's where
 
 ```
